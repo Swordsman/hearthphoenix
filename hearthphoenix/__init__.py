@@ -1,14 +1,16 @@
 """HearthPhoenix — Self-healing service framework."""
 
 from .core import HearthPhoenixService
-from .health import HealthMonitor
 from .snapshot import SnapshotManager
-from .updater import Updater, UpdateResult
+from .health import HealthMonitor, CrashLoopDetector
+from .updater import SelfUpdater
 
 __all__ = [
     "HearthPhoenixService",
-    "HealthMonitor",
     "SnapshotManager",
-    "Updater",
-    "UpdateResult",
+    "HealthMonitor",
+    "CrashLoopDetector",
+    "SelfUpdater",
 ]
+
+__version__ = "0.1.0"

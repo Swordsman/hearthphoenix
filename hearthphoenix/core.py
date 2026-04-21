@@ -1,262 +1,257 @@
-"""Abstract base class for self-healing services."""
+"""HearthPhoenixService — base class for self-healing services.
+
+This module distills the supervisor / update / rollback patterns found
+in the Claude Bridge source code into a reusable, framework-agnostic
+Python base class.
+"""
+
+from __future__ import annotations
 
 import logging
 import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
-from .health import HealthMonitor
 from .snapshot import SnapshotManager
-from .updater import UpdateResult, Updater
+from .health import HealthMonitor, HealthResult, HealthStatus, CrashLoopDetector
+from .updater import SelfUpdater
 
 logger = logging.getLogger(__name__)
 
 
 class HearthPhoenixService(ABC):
-    """Abstract base class that implements the five self-healing patterns.
+    """Abstract base class for services that can self-heal.
 
-    Subclasses must implement :meth:`health_check` and :meth:`_run`.
-    They may also override :meth:`_apply_update`, :meth:`_capture_state`,
-    :meth:`_restore_state`, and :meth:`_on_stop` to customize behaviour.
+    The lifecycle follows the pattern observed in
+    ``bridge_supervisor.ps1`` + ``claude_bridge_server.py``:
 
-    Args:
-        name: Logical name of the service.
-        version: Semver-style version string.
-        snapshot_dir: Directory where snapshots are stored.
-        health_interval: Seconds between health checks.
-        health_failure_threshold: Consecutive failures before rollback/restart.
+    1. **Snapshot** the current known-good state.
+    2. **Start** the service and a background health monitor.
+    3. **Update** atomically with rollback on failure.
+    4. **Shutdown** gracefully on demand.
+
+    Subclasses must implement :meth:`health_check` and should
+    override :meth:`run` (or manage their own event loop).
     """
 
     def __init__(
         self,
-        name: str,
-        version: str = "0.1.0",
-        snapshot_dir: str = ".hearthphoenix/snapshots",
+        *,
+        name: str = "hearthphoenix-service",
+        code_path: str | Path | None = None,
+        snapshot_dir: str | Path = "./snapshots",
         health_interval: float = 5.0,
-        health_failure_threshold: int = 3,
-    ):
+        health_timeout: float = 10.0,
+        crash_threshold: int = 3,
+        crash_window: float = 30.0,
+    ) -> None:
         self.name = name
-        self.version = version
-        self.snapshot_dir = snapshot_dir
-        self.health_interval = health_interval
-        self.health_failure_threshold = health_failure_threshold
+        self.code_path = Path(code_path) if code_path else None
+        self._snapshot_dir = Path(snapshot_dir)
 
-        self._started_at = time.monotonic()
-        self._shutdown_event = threading.Event()
-        self._run_thread: Optional[threading.Thread] = None
-
-        self._snapshot_manager = SnapshotManager(snapshot_dir)
-        self._health_monitor = HealthMonitor(
-            check_fn=self.health_check,
+        self.snapshots = SnapshotManager(self._snapshot_dir)
+        self.crash_detector = CrashLoopDetector(
+            threshold=crash_threshold, window_seconds=crash_window
+        )
+        self.health = HealthMonitor(
+            check_fn=self._health_check_wrapper,
             interval=health_interval,
-            failure_threshold=health_failure_threshold,
+            timeout=health_timeout,
             on_unhealthy=self._on_unhealthy,
         )
-        self._updater = Updater(self._snapshot_manager, self._health_monitor)
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
-
-    def start(self) -> None:
-        """Start the service.
-
-        1. Snapshot current code/state.
-        2. Start the subclass main loop in a background thread.
-        3. Start the health monitor.
-        """
-        if self._run_thread is not None and self._run_thread.is_alive():
-            logger.warning("Service already running")
-            return
-
-        logger.info("Starting %s v%s", self.name, self.version)
-        self._snapshot_manager.snapshot(
-            self._get_source_path(), label="startup"
-        )
-        self._shutdown_event.clear()
-        self._started_at = time.monotonic()
-
-        self._run_thread = threading.Thread(target=self._run_wrapper, daemon=True)
-        self._run_thread.start()
-        self._health_monitor.start()
-        logger.info("%s started", self.name)
-
-    def stop(self, timeout: float = 10.0) -> None:
-        """Gracefully shut down the service.
-
-        Args:
-            timeout: Seconds to wait for the main loop to exit.
-        """
-        logger.info("Stopping %s ...", self.name)
-        self._shutdown_event.set()
-        self._health_monitor.stop()
-
-        try:
-            self._on_stop()
-        except Exception:
-            logger.exception("_on_stop raised an exception")
-
-        if self._run_thread is not None:
-            self._run_thread.join(timeout=timeout)
-            if self._run_thread.is_alive():
-                logger.warning("Main loop did not exit within %.1fs", timeout)
-            self._run_thread = None
-
-        logger.info("%s stopped", self.name)
-
-    def snapshot(self, label: Optional[str] = None) -> str:
-        """Save current state as a versioned snapshot.
-
-        Returns:
-            The snapshot ID.
-        """
-        source = self._get_source_path()
-        meta: Dict[str, Any] = {
-            "service": self.name,
-            "version": self.version,
-            "state": self._capture_state(),
-        }
-        snap_id = self._snapshot_manager.snapshot(source, label=label, metadata=meta)
-        if label == "safe":
-            logger.info("Known-good snapshot saved: %s", snap_id)
-        return snap_id
-
-    def update(self, new_code_path: str) -> UpdateResult:
-        """Attempt a hot reload; roll back automatically on health failure.
-
-        Args:
-            new_code_path: Filesystem path to the new code / artifact.
-
-        Returns:
-            :class:`~hearthphoenix.updater.UpdateResult` describing the outcome.
-        """
-        path = Path(new_code_path)
-        if not path.exists():
-            return UpdateResult(
-                success=False,
-                rolled_back=False,
-                message=f"Path does not exist: {new_code_path}",
-            )
-
-        logger.info("Update requested: %s", new_code_path)
-
-        def apply_fn(src: str) -> None:
-            self._apply_update(src)
-            # Reset health monitor counters so we don't inherit old failures
-            self._health_monitor._consecutive_failures = 0
-            self._health_monitor._consecutive_successes = 0
-
-        def rollback_fn() -> None:
-            self.on_rollback()
-            safe = self._snapshot_manager.get_safe_snapshot()
-            if safe is None:
-                logger.error("No .safe snapshot available for rollback")
-                return
-            self._snapshot_manager.restore(".safe", self._get_source_path())
-            self._restore_state(self._snapshot_manager.list_snapshots()[0].get("extra", {}).get("state", {}))
-
-        return self._updater.attempt_update(
-            source_path=str(path),
-            apply_fn=apply_fn,
-            rollback_fn=rollback_fn,
+        self.updater = SelfUpdater(
+            snapshot_manager=self.snapshots,
+            health_monitor=self.health,
         )
 
-    def get_version(self) -> Dict[str, Any]:
-        """Return version and runtime metadata."""
-        return {
-            "name": self.name,
-            "version": self.version,
-            "uptime": time.monotonic() - self._started_at,
-            "healthy": self._health_monitor.healthy,
-        }
-
-    # ------------------------------------------------------------------
-    # Hooks & callbacks
-    # ------------------------------------------------------------------
+        self._started = False
+        self._shutdown_event = threading.Event()
+        self._monitor_thread: threading.Thread | None = None
+        self._version: str = "0.0.0"
+        self._state: dict[str, Any] = {}
 
     @abstractmethod
-    def health_check(self) -> bool:
-        """Return ``True`` if the service is healthy.
+    def health_check(self) -> HealthResult:
+        """Return the current health of the service.
 
-        Called periodically by the background health monitor.
+        Subclasses should perform whatever probe is appropriate:
+        ping an internal endpoint, check a queue depth, verify a
+        file lock, etc.
         """
         ...
 
     def on_rollback(self) -> None:
-        """Called after a failed update triggers a rollback.
+        """Callback invoked when a rollback occurs.
 
-        Override to emit metrics, alerts, etc.
+        Override to emit metrics, notify an operator, or perform
+        cleanup (e.g. clear in-memory caches that may be stale).
         """
-        logger.warning("Rollback occurred for %s", self.name)
+        logger.warning("[%s] Rollback occurred — service reverted to safe version", self.name)
 
-    def _on_unhealthy(self) -> None:
-        """Internal callback when the health monitor declares the service unhealthy.
+    def on_stop(self) -> None:
+        """Callback invoked during graceful shutdown.
 
-        Default behaviour: attempt to restore the ``.safe`` snapshot and restart.
+        Override to close sockets, flush buffers, persist ephemeral
+        state, etc.
         """
-        logger.critical("Service %s declared unhealthy — initiating recovery", self.name)
-        safe = self._snapshot_manager.get_safe_snapshot()
-        if safe is not None:
-            try:
-                self._snapshot_manager.restore(".safe", self._get_source_path())
-                self._restore_state(
-                    self._snapshot_manager.list_snapshots()[0].get("extra", {}).get("state", {})
-                )
-                logger.info("Recovered from .safe snapshot")
-            except Exception:
-                logger.exception("Recovery from .safe snapshot failed")
-        else:
-            logger.error("No .safe snapshot available for recovery")
+        logger.info("[%s] on_stop() called", self.name)
 
-    @abstractmethod
-    def _run(self) -> None:
-        """Main service loop. Run until :attr:`_shutdown_event` is set."""
-        ...
+    def start(self) -> None:
+        """Start the service and the background health monitor.
 
-    def _run_wrapper(self) -> None:
-        """Wraps ``_run`` so exceptions are logged but don't silently vanish."""
+        If :attr:`code_path` is set, an initial snapshot is taken
+        automatically so there is always a rollback target.
+        """
+        if self._started:
+            logger.warning("[%s] Already started", self.name)
+            return
+
+        logger.info("[%s] Starting HearthPhoenix service", self.name)
+
+        if self.code_path and self.code_path.exists():
+            safe = self.snapshots.get_safe_version()
+            if safe is None:
+                self.snapshot(label="auto-start")
+
+        self._started = True
+        self._shutdown_event.clear()
+        self.health.start()
+
+        self._monitor_thread = threading.Thread(target=self._supervisor_loop, daemon=True)
+        self._monitor_thread.start()
+
+        logger.info("[%s] Service started (version=%s)", self.name, self._version)
+
+    def stop(self) -> None:
+        """Graceful shutdown with state preservation.
+
+        1. Signal shutdown.
+        2. Invoke :meth:`on_stop` so subclasses can persist state.
+        3. Stop the health monitor.
+        4. Wait for the supervisor thread to exit.
+        """
+        if not self._started:
+            return
+
+        logger.info("[%s] Stopping service...", self.name)
+        self._shutdown_event.set()
+
         try:
-            self._run()
+            self.on_stop()
         except Exception:
-            logger.exception("Unhandled exception in %s main loop", self.name)
+            logger.exception("[%s] on_stop() raised", self.name)
 
-    def _on_stop(self) -> None:
-        """Called during :meth:`stop` after signalling shutdown but before joining.
+        self.health.stop()
 
-        Override to persist state, close connections, flush buffers, etc.
+        if self._monitor_thread is not None:
+            self._monitor_thread.join(timeout=5.0)
+            self._monitor_thread = None
+
+        self._started = False
+        logger.info("[%s] Service stopped", self.name)
+
+    def snapshot(self, label: str | None = None) -> str:
+        """Save the current code/state as a known-good snapshot.
+
+        Returns:
+            The name of the created snapshot.
         """
+        if self.code_path is None:
+            raise RuntimeError("No code_path configured; cannot snapshot")
+        info = self.snapshots.create_snapshot(self.code_path, label=label)
+        return info.snapshot_path.name
 
-    def _capture_state(self) -> Dict[str, Any]:
-        """Return a JSON-serializable dict representing service state.
+    def update(self, new_code_path: str | Path) -> dict:
+        """Hot-reload the service with *new_code_path*.
 
-        Override to snapshot counters, queues, caches, etc.
+        If :attr:`code_path` is not set, this raises ``RuntimeError``.
+
+        The flow is:
+
+        1. Snapshot current code.
+        2. Swap in the new code.
+        3. Wait for health monitor to report healthy.
+        4. If health check fails, automatically rollback and call
+           :meth:`on_rollback`.
+
+        Returns:
+            An update-result dict (see :meth:`SelfUpdater.update`).
         """
-        return {}
+        if self.code_path is None:
+            raise RuntimeError("code_path must be set to use update()")
+        if not self._started:
+            raise RuntimeError("Service must be started before update()")
 
-    def _restore_state(self, state: Dict[str, Any]) -> None:
-        """Restore service state from a previously captured dict.
+        result = self.updater.update(
+            new_code_path=new_code_path,
+            current_code_path=self.code_path,
+            wait_for_healthy_secs=self.health.interval * 3,
+            on_rollback=self.on_rollback,
+        )
 
-        Override to repopulate counters, queues, caches, etc.
-        """
+        if result["success"]:
+            self._version = self._detect_version(new_code_path)
+            self.crash_detector.reset()
+        else:
+            if self.crash_detector.record_crash():
+                logger.critical(
+                    "[%s] Crash loop detected after rollback — entering cooldown", self.name
+                )
+                time.sleep(30)
 
-    def _apply_update(self, new_code_path: str) -> None:
-        """Apply new code at runtime.
+        return result
 
-        Override with implementation-specific logic (e.g. reload a module,
-        copy a file, patch a class).  The default does nothing.
-        """
-        logger.info("No-op _apply_update for %s", new_code_path)
+    def get_version(self) -> str:
+        """Return the current version string."""
+        return self._version
 
-    def _get_source_path(self) -> str:
-        """Return the filesystem path that should be snapshotted.
+    def get_status(self) -> dict:
+        """Return a full status snapshot for observability."""
+        return {
+            "name": self.name,
+            "version": self._version,
+            "started": self._started,
+            "health": self.health.get_status().value,
+            "crash_count": self.crash_detector.crash_count,
+            "snapshots": len(self.snapshots.list_snapshots()),
+            "safe_version_exists": self.snapshots.get_safe_version() is not None,
+        }
 
-        Defaults to ``__file__`` of the concrete subclass.
-        """
-        import inspect
+    def _health_check_wrapper(self) -> HealthResult:
+        """Thin wrapper that catches exceptions from user ``health_check``."""
         try:
-            return Path(inspect.getfile(self.__class__)).absolute().as_posix()
-        except TypeError:
-            # Fallback for classes defined in interactive shells
-            return Path.cwd().as_posix()
+            return self.health_check()
+        except Exception as exc:
+            logger.exception("[%s] health_check() raised", self.name)
+            return HealthResult(
+                status=HealthStatus.UNHEALTHY,
+                message=f"Exception in health_check: {exc}",
+            )
+
+    def _on_unhealthy(self, result: HealthResult) -> None:
+        """Called by the health monitor when a check returns unhealthy."""
+        logger.error("[%s] Health monitor reports unhealthy: %s", self.name, result.message)
+
+    def _supervisor_loop(self) -> None:
+        """Lightweight supervisor thread."""
+        while not self._shutdown_event.is_set():
+            self._shutdown_event.wait(1.0)
+
+    @staticmethod
+    def _detect_version(path: str | Path) -> str:
+        """Naïve version detection: look for ``__version__`` in Python files."""
+        p = Path(path)
+        candidates = list(p.rglob("*.py")) if p.is_dir() else [p]
+        for f in candidates:
+            try:
+                text = f.read_text(encoding="utf-8")
+                for line in text.splitlines():
+                    if "__version__" in line and "=" in line:
+                        parts = line.split("=")
+                        if len(parts) == 2:
+                            return parts[1].strip().strip('"\'')
+            except Exception:
+                continue
+        return "unknown"
