@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
@@ -99,3 +100,75 @@ def test_prune_does_not_remove_safe_target(tmp_snapshots: Path):
     assert safe is not None
     assert safe.exists()
     assert safe.read_text() == "v1"
+
+
+# Gap 1.3: Concurrent snapshot + promote
+
+
+def test_concurrent_snapshot_and_promote(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src"
+    source_dir.mkdir()
+    source = source_dir / "service.py"
+    source.write_text("x")
+    mgr = SnapshotManager(tmp_snapshots, max_snapshots=20)
+
+    errors = []
+    snaps = []
+
+    def worker():
+        try:
+            s = mgr.snapshot(source)
+            snaps.append(s)
+            mgr.promote(s)
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"Concurrent operations raised errors: {errors}"
+    assert len(mgr.list_snapshots()) >= 1
+    safe = mgr.get_safe_path()
+    assert safe is not None
+
+
+# Gap 1.12: Metadata corruption fallback
+
+
+def test_metadata_corruption_rebuild(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src"
+    source_dir.mkdir()
+    source = source_dir / "service.py"
+    source.write_text("v1")
+    mgr = SnapshotManager(tmp_snapshots)
+    snap = mgr.snapshot(source)
+
+    # Corrupt the metadata file
+    meta_path = tmp_snapshots / "snapshots.json"
+    meta_path.write_text("this is not json {{{")
+
+    # Creating a new manager should rebuild metadata from filesystem
+    mgr2 = SnapshotManager(tmp_snapshots)
+    snaps = mgr2.list_snapshots()
+    assert len(snaps) >= 1
+    assert any(s.name == snap.name for s in snaps)
+
+
+def test_metadata_missing_rebuild(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src"
+    source_dir.mkdir()
+    source = source_dir / "service.py"
+    source.write_text("v1")
+    mgr = SnapshotManager(tmp_snapshots)
+    mgr.snapshot(source)
+
+    # Delete metadata file
+    meta_path = tmp_snapshots / "snapshots.json"
+    meta_path.unlink()
+
+    mgr2 = SnapshotManager(tmp_snapshots)
+    snaps = mgr2.list_snapshots()
+    assert len(snaps) >= 1

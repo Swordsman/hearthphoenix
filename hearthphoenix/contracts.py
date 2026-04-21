@@ -4,9 +4,19 @@ from __future__ import annotations
 
 import functools
 import inspect
+import os
 from typing import Any, Callable, TypeVar
 
 F = TypeVar("F", bound=Callable[..., Any])
+
+
+def _contracts_enabled() -> bool:
+    """Check if runtime contract enforcement is enabled.
+
+    Set HEARTPHOENIX_CONTRACTS=off or 0 to disable for production performance.
+    """
+    val = os.environ.get("HEARTPHOENIX_CONTRACTS", "on").lower()
+    return val not in ("off", "0", "false", "no")
 
 
 class ContractViolationError(AssertionError):
@@ -29,6 +39,8 @@ def precondition(check: Callable[..., bool]) -> Callable[[F], F]:
 
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if not _contracts_enabled():
+                return func(*args, **kwargs)
             bound = sig.bind(*args, **kwargs)
             bound.apply_defaults()
             if not check(*bound.args, **bound.kwargs):
@@ -50,6 +62,8 @@ def postcondition(check: Callable[..., bool]) -> Callable[[F], F]:
 
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if not _contracts_enabled():
+                return func(*args, **kwargs)
             bound = sig.bind(*args, **kwargs)
             bound.apply_defaults()
             result = func(*args, **kwargs)
@@ -79,6 +93,8 @@ def invariant(check: Callable[..., bool]) -> Callable[[F], F]:
 
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if not _contracts_enabled():
+                return func(*args, **kwargs)
             if not args:
                 raise ContractViolationError(
                     f"Invariant requires at least one positional argument for {func.__qualname__}"

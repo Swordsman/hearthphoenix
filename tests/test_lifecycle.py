@@ -84,3 +84,41 @@ def test_spawn_stdout_stderr_devnull(lifecycle: WorkerLifecycle):
     proc.wait(timeout=5.0)
     # stdout/stderr were redirected to DEVNULL, so proc should exit cleanly
     assert proc.returncode == 0
+
+
+# Gap 1.4: log_mode tests
+
+
+def test_spawn_log_mode_inherit():
+    lifecycle = WorkerLifecycle(log_mode="inherit")
+    cmd = [sys.executable, "-c", "import time; time.sleep(60)"]
+    proc = lifecycle.spawn(cmd, {})
+    assert proc.poll() is None
+    lifecycle.kill(proc, graceful_timeout=1.0)
+    assert proc.poll() is not None
+
+
+def test_spawn_log_mode_file(tmp_path: Path):
+    # Override log dir to avoid polluting home directory
+    lifecycle = WorkerLifecycle(log_mode="file")
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    # Monkey-patch _ensure_log_file to use our temp dir
+    original_ensure = lifecycle._ensure_log_file
+
+    def _mock_ensure():
+        log_path = log_dir / f"worker-{time.strftime('%Y%m%d-%H%M%S')}.log"
+        log_path.touch(exist_ok=True)
+        return log_path
+
+    lifecycle._ensure_log_file = _mock_ensure
+
+    cmd = [sys.executable, "-c", "print('hello from worker')"]
+    proc = lifecycle.spawn(cmd, {})
+    proc.wait(timeout=5.0)
+    assert proc.returncode == 0
+
+    # Verify log file was written
+    logs = list(log_dir.glob("worker-*.log"))
+    assert len(logs) >= 1

@@ -20,18 +20,69 @@ logger = logging.getLogger(__name__)
 class WorkerLifecycle(Contract):
     """Manages the lifecycle of a worker subprocess."""
 
+    def __init__(self, log_mode: str = "devnull") -> None:
+        """Initialize lifecycle manager.
+
+        Args:
+            log_mode: One of "devnull" (default), "inherit", or "file".
+                "devnull" — redirect stdout/stderr to /dev/null.
+                "inherit" — inherit parent's stdout/stderr.
+                "file" — capture to rotating log files in .hearthphoenix/logs/.
+        """
+        self.log_mode = log_mode
+
     def spawn(self, cmd: list[str], config: dict[str, str]) -> subprocess.Popen:
         """Spawn a worker subprocess with the given config as environment variables."""
         env = os.environ.copy()
         env.update(config)
         logger.info("Spawning worker: %s", " ".join(cmd))
+
+        stdout: int | Any = subprocess.DEVNULL
+        stderr: int | Any = subprocess.DEVNULL
+
+        if self.log_mode == "inherit":
+            stdout = None
+            stderr = None
+        elif self.log_mode == "file":
+            log_path = self._ensure_log_file()
+            # Open in append mode; file handle will be inherited by child
+            fh = open(log_path, "a", encoding="utf-8")
+            stdout = fh
+            stderr = fh
+
         proc = subprocess.Popen(
             cmd,
             env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
         )
         return proc
+
+    def _ensure_log_file(self) -> Path:
+        """Return a rotating log file path, pruning old logs if needed."""
+        log_dir = Path.home() / ".hearthphoenix" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = time.strftime("%Y%m%d-%H%M%S")
+        pid = os.getpid()
+        log_path = log_dir / f"worker-{pid}-{timestamp}.log"
+
+        # Rotate: keep last 5 files, delete older ones
+        existing = sorted(
+            log_dir.glob("worker-*.log"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for old in existing[4:]:  # keep 5 most recent
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+        # If the newest file is small enough, append to it instead
+        if existing and existing[0].stat().st_size < 10 * 1024 * 1024:
+            return existing[0]
+
+        return log_path
 
     @precondition(lambda self, proc, graceful_timeout=5.0: proc.poll() is None)
     def kill(self, proc: subprocess.Popen, graceful_timeout: float = 5.0) -> bool:

@@ -40,12 +40,21 @@ class HealthCheck(Contract, ABC):
 
 
 class CrashLoopDetector:
-    """Sliding-window crash counter."""
+    """Sliding-window crash counter with escalation to unrecoverable."""
 
-    def __init__(self, threshold: int = 3, window_seconds: float = 30.0) -> None:
+    def __init__(
+        self,
+        threshold: int = 3,
+        window_seconds: float = 30.0,
+        max_restarts: int = 10,
+        restart_window_seconds: float = 300.0,
+    ) -> None:
         self.threshold = threshold
         self.window_seconds = window_seconds
+        self.max_restarts = max_restarts
+        self.restart_window_seconds = restart_window_seconds
         self._crashes: deque[float] = deque()
+        self._restarts: deque[float] = deque()
         self._lock = threading.Lock()
 
     def record_crash(self) -> bool:
@@ -60,10 +69,27 @@ class CrashLoopDetector:
                 self._crashes.clear()
             return in_loop
 
+    def record_restart(self) -> None:
+        """Record a restart attempt for give-up detection."""
+        now = time.time()
+        with self._lock:
+            while self._restarts and (now - self._restarts[0]) > self.restart_window_seconds:
+                self._restarts.popleft()
+            self._restarts.append(now)
+
+    def give_up(self) -> bool:
+        """Return True when max restarts within the restart window have been exceeded."""
+        now = time.time()
+        with self._lock:
+            while self._restarts and (now - self._restarts[0]) > self.restart_window_seconds:
+                self._restarts.popleft()
+            return len(self._restarts) >= self.max_restarts
+
     def reset(self) -> None:
         """Clear all recorded crashes (e.g. after successful recovery)."""
         with self._lock:
             self._crashes.clear()
+            self._restarts.clear()
 
     @property
     def crash_count(self) -> int:
@@ -73,3 +99,12 @@ class CrashLoopDetector:
             while self._crashes and (now - self._crashes[0]) > self.window_seconds:
                 self._crashes.popleft()
             return len(self._crashes)
+
+    @property
+    def restart_count(self) -> int:
+        """Current number of restarts inside the restart window."""
+        now = time.time()
+        with self._lock:
+            while self._restarts and (now - self._restarts[0]) > self.restart_window_seconds:
+                self._restarts.popleft()
+            return len(self._restarts)

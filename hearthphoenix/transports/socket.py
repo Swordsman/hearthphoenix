@@ -1,4 +1,4 @@
-"""Unix domain socket transport."""
+"""Socket transport — Unix domain socket with TCP fallback."""
 
 from __future__ import annotations
 
@@ -15,20 +15,32 @@ logger = logging.getLogger(__name__)
 
 
 class SocketTransport(Transport):
-    """Communicate with worker over a Unix domain socket."""
+    """Communicate with worker over a Unix domain socket (or TCP on Windows)."""
 
-    def __init__(self, socket_path: str | None = None) -> None:
-        self.socket_path = socket_path or os.path.join(
-            tempfile.gettempdir(), "hearthphoenix.sock"
-        )
+    def __init__(self, socket_path: str | None = None, port: int | None = None) -> None:
+        self._use_unix = hasattr(socket, "AF_UNIX")
+        if self._use_unix:
+            self.socket_path = socket_path or os.path.join(
+                tempfile.gettempdir(), "hearthphoenix.sock"
+            )
+            self.port = port
+        else:
+            # Windows fallback: use TCP on localhost with auto-assigned port
+            self.socket_path = ""
+            self.port = port or 0
         self._sock: socket.socket | None = None
         self._connected = False
 
     def configure(self) -> dict[str, str]:
-        return {
+        cfg: dict[str, str] = {
             "HEARTPHOENIX_TRANSPORT": "socket",
-            "HEARTPHOENIX_SOCKET_PATH": self.socket_path,
         }
+        if self._use_unix:
+            cfg["HEARTPHOENIX_SOCKET_PATH"] = self.socket_path
+        else:
+            # If port is 0, worker will need to coordinate; use a fixed fallback
+            cfg["HEARTPHOENIX_SOCKET_PORT"] = str(self.port or 9877)
+        return cfg
 
     def on_supervisor_start(self) -> None:
         pass
@@ -37,9 +49,14 @@ class SocketTransport(Transport):
         if self._sock is not None:
             return self._sock
         try:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(2.0)
-            s.connect(self.socket_path)
+            if self._use_unix:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.settimeout(2.0)
+                s.connect(self.socket_path)
+            else:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(2.0)
+                s.connect(("127.0.0.1", self.port or 9877))
             self._sock = s
             self._connected = True
             return s
