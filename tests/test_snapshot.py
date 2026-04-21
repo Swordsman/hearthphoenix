@@ -1,0 +1,101 @@
+"""Tests for SnapshotManager."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from hearthphoenix.snapshot import SnapshotManager
+
+
+@pytest.fixture
+def tmp_snapshots(tmp_path: Path):
+    snap_dir = tmp_path / "snapshots"
+    snap_dir.mkdir()
+    return snap_dir
+
+
+def test_snapshot_creates_backup(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src"
+    source_dir.mkdir()
+    source = source_dir / "service.py"
+    source.write_text("print('hello')")
+    mgr = SnapshotManager(tmp_snapshots)
+    snap = mgr.snapshot(source)
+    assert snap.snapshot_path.exists()
+    assert snap.snapshot_path.read_text() == "print('hello')"
+
+
+def test_promote_safe(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src"
+    source_dir.mkdir()
+    source = source_dir / "service.py"
+    source.write_text("v1")
+    mgr = SnapshotManager(tmp_snapshots)
+    snap = mgr.snapshot(source)
+    mgr.promote(snap)
+    safe = mgr.get_safe_path()
+    assert safe is not None
+    assert safe.read_text() == "v1"
+
+
+def test_restore(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src"
+    source_dir.mkdir()
+    source = source_dir / "service.py"
+    source.write_text("v1")
+    mgr = SnapshotManager(tmp_snapshots)
+    snap = mgr.snapshot(source)
+    mgr.promote(snap)
+    source.write_text("v2")
+    mgr.restore(source)
+    assert source.read_text() == "v1"
+
+
+def test_prune_keeps_recent(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src"
+    source_dir.mkdir()
+    source = source_dir / "service.py"
+    source.write_text("x")
+    mgr = SnapshotManager(tmp_snapshots, max_snapshots=3)
+    for _ in range(5):
+        time.sleep(0.01)
+        mgr.snapshot(source)
+    assert len(mgr.list_snapshots()) <= 3
+
+
+def test_list_snapshots_order(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src"
+    source_dir.mkdir()
+    source = source_dir / "service.py"
+    source.write_text("x")
+    mgr = SnapshotManager(tmp_snapshots)
+    snap1 = mgr.snapshot(source, label="first")
+    time.sleep(0.05)
+    snap2 = mgr.snapshot(source, label="second")
+    snaps = mgr.list_snapshots()
+    assert snaps[0].label == "second"
+    assert snaps[1].label == "first"
+
+
+def test_prune_does_not_remove_safe_target(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src"
+    source_dir.mkdir()
+    source = source_dir / "service.py"
+    source.write_text("v1")
+    mgr = SnapshotManager(tmp_snapshots, max_snapshots=2)
+    snap1 = mgr.snapshot(source)
+    mgr.promote(snap1)
+    # Create enough newer snapshots to exceed max_snapshots
+    time.sleep(0.05)
+    mgr.snapshot(source)
+    time.sleep(0.05)
+    mgr.snapshot(source)
+    time.sleep(0.05)
+    mgr.snapshot(source)
+    safe = mgr.get_safe_path()
+    assert safe is not None
+    assert safe.exists()
+    assert safe.read_text() == "v1"

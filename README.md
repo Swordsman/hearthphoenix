@@ -1,159 +1,102 @@
-# HearthPhoenix 🔥🐦
+# HearthPhoenix
 
-> *"A service that crashes in flames and rises from its own ashes."*
-
-**HearthPhoenix** is a minimal, framework-agnostic Python library that abstracts
-self-healing service patterns found in production systems. It gives any Python
-service:
-
-- **Versioned snapshots** — timestamped backups with a promoted *safe* slot
-- **Crash-loop detection** — sliding-window threshold (e.g. 3 crashes in 30 s)
-- **Self-updating** with **automatic rollback** on health-check failure
-- **Graceful shutdown** with state-preservation hooks
-- **Health monitoring** — background thread with configurable interval / timeout
-
----
-
-## Install
-
-```bash
-pip install -e .
-```
-
-Or copy the `hearthphoenix/` package into your project.
-
----
-
-## Quick Start
-
-```python
-from hearthphoenix import HearthPhoenixService
-from hearthphoenix.health import HealthResult, HealthStatus
-
-class MyService(HearthPhoenixService):
-    def health_check(self) -> HealthResult:
-        # Your probe here (ping DB, check queue, hit an endpoint, ...)
-        if self._db.ping():
-            return HealthResult(status=HealthStatus.HEALTHY, message="ok")
-        return HealthResult(status=HealthStatus.UNHEALTHY, message="db down")
-
-    def on_rollback(self) -> None:
-        # Clear caches, notify pager, etc.
-        self._cache.clear()
-
-    def on_stop(self) -> None:
-        # Flush buffers, close sockets, persist ephemeral state
-        self._db.close()
-
-service = MyService(
-    name="my-api",
-    code_path="./src",          # what gets snapshotted & rolled back
-    snapshot_dir="./snapshots",
-)
-
-service.start()
-
-# Later ... push new code and hot-reload with auto-rollback on failure
-result = service.update("./src-v2")
-print(result)  # {"success": True/False, "rolled_back": True/False, ...}
-
-service.stop()
-```
-
----
+Supervisor/worker harness with pluggable transports and hotswap capability.
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────┐
-│         HearthPhoenixService            │
-│  (abstract base — you implement health) │
-├─────────────────────────────────────────┤
-│  ┌─────────────┐   ┌─────────────────┐  │
-│  │  Snapshot   │   │  HealthMonitor  │  │
-│  │  Manager    │   │  (bg thread)    │  │
-│  └──────┬──────┘   └─────────────────┘  │
-│         │                               │
-│  ┌──────┴──────┐   ┌─────────────────┐  │
-│  │ SelfUpdater │   │ CrashLoopDetector│  │
-│  │ (swap+roll) │   │ (sliding window) │  │
-│  └─────────────┘   └─────────────────┘  │
-└─────────────────────────────────────────┘
+┌─────────────┐     Transport     ┌─────────────┐
+│  Supervisor │  ◄──────────────► │   Worker    │
+│  (parent)   │   (pluggable)     │  (child)    │
+└──────┬──────┘                   └─────────────┘
+       │
+       ▼
+┌──────────────┐    ┌─────────────┐
+│ SnapshotManager│   │ WorkerLifecycle│
+│  (.safe)     │    │ (spawn/kill)  │
+└──────────────┘    └─────────────┘
 ```
 
-### Patterns Extracted
+- **Supervisor** — immortal parent process; monitors child via Transport
+- **Worker** — disposable child subprocess containing all business logic
+- **Transport** — pluggable parent↔child channel (REST, socket, file, pipe, CLI)
+- **SnapshotManager** — immutable versioned backups with `.safe` pointer
+- **WorkerLifecycle** — spawn, graceful kill, await health, rollback & restart
 
-| Pattern | Source File | HearthPhoenix Abstraction |
-|---------|-------------|---------------------------|
-| Snapshot before update | `bridge_supervisor.ps1` `Backup-CurrentServer` | `SnapshotManager.create_snapshot()` |
-| Promoted safe version | `bridge_supervisor.ps1` `.safe` fallback | `SnapshotManager.promote_to_safe()` |
-| Crash-loop detection | `bridge_supervisor.ps1` `Test-CrashLoop` | `CrashLoopDetector` |
-| Health monitoring | `bridge_supervisor.ps1` monitor loop | `HealthMonitor` (bg thread) |
-| Hot reload + rollback | `bridge_update.py` + supervisor fallback | `SelfUpdater.update()` |
-| Graceful shutdown | `restart.flag` / `shutdown.flag` | `stop()` + `on_stop()` hooks |
-| Timestamped backups | `claude_bridge_server.py` `/backup` | `SnapshotManager` metadata |
+## Quick Start
 
----
+### Supervisor
 
-## API Reference
+```python
+from hearthphoenix import Supervisor, WorkerLifecycle, SnapshotManager
+from hearthphoenix.transports import RestTransport
+from hearthphoenix.health import HealthResult, HealthStatus
 
-### `HearthPhoenixService`
+transport = RestTransport(port=9876)
+snapshots = SnapshotManager("./snapshots")
+lifecycle = WorkerLifecycle()
 
-| Method | Purpose |
-|--------|---------|
-| `start()` | Begin service + health monitor; auto-snapshot if needed |
-| `stop()` | Graceful shutdown; calls `on_stop()` |
-| `snapshot(label)` | Save current `code_path` as a known-good backup |
-| `update(new_code_path)` | Atomic swap + health check + auto-rollback |
-| `get_version()` | Current version (auto-detected or user-set) |
-| `get_status()` | Full observability dict |
-| `health_check()` | **Abstract** — implement your probe |
-| `on_rollback()` | **Override** — callback after rollback |
-| `on_stop()` | **Override** — cleanup / state persistence |
+def health_check():
+    return HealthResult(status=HealthStatus.HEALTHY)
 
-### `SnapshotManager`
+supervisor = Supervisor(
+    transport=transport,
+    snapshot_manager=snapshots,
+    lifecycle=lifecycle,
+    health_check=health_check,
+    worker_cmd=["python", "worker.py"],
+    worker_path="./worker.py",
+)
 
-| Method | Purpose |
-|--------|---------|
-| `create_snapshot(source, label)` | Timestamped copy |
-| `promote_to_safe(name)` | Make snapshot the rollback target |
-| `restore_snapshot(name, dest)` | Restore to arbitrary path |
-| `get_safe_version()` | Path to known-good backup |
-| `list_snapshots()` | Newest-first list with metadata |
+supervisor.start()
+supervisor.update("./worker_v2.py")  # transactional hotswap
+supervisor.stop()
+```
 
-### `HealthMonitor`
+### Worker
 
-| Method | Purpose |
-|--------|---------|
-| `start()` | Background thread begins polling |
-| `stop()` | Stop polling |
-| `get_status()` | Latest `HealthStatus` |
-| `is_healthy()` | Boolean convenience |
+```python
+from hearthphoenix.worker import WorkerApp
 
-### `CrashLoopDetector`
+app = WorkerApp()
 
-| Method | Purpose |
-|--------|---------|
-| `record_crash()` | Returns `True` when threshold crossed |
-| `reset()` | Clear crash history |
-| `crash_count` | Current crashes inside the window |
+@app.health_check
+def health():
+    return {"status": "ok"}
 
-### `SelfUpdater`
+@app.run
+def main():
+    # business logic here
+    pass
 
-| Method | Purpose |
-|--------|---------|
-| `update(new, current, ...)` | Full update flow with rollback |
-| `rollback(current)` | Manual rollback to safe version |
+if __name__ == "__main__":
+    app.start()
+```
 
----
+## Transports
 
-## Example
+| Transport | Mechanism | Use Case |
+|-----------|-----------|----------|
+| `RestTransport` | HTTP localhost | Easy debugging, language agnostic |
+| `SocketTransport` | Unix domain socket | Fast local-only binary protocol |
+| `FileTransport` | Shared JSON heartbeat | No ports, simple polling |
+| `PipeTransport` | stdin/stdout JSON lines | No filesystem, direct pipe |
+| `CliTransport` | Command + exit code | One-shot or polling workers |
 
-See `examples/example_service.py` for a runnable HTTP service that exposes
-`/status`, `/health`, `/update`, and `/stop` endpoints. You can curl it to
-trigger updates and watch automatic rollback in action.
+## Update Flow
 
----
+1. **Validate** new source (syntax check)
+2. **Snapshot** current version
+3. **Stop** old worker (graceful → forceful)
+4. **Start** new worker
+5. **Health-check** via transport
+6. **Commit** (promote to `.safe`) or **Rollback** (restore `.safe`)
+
+## Testing
+
+```bash
+python -m pytest
+```
 
 ## License
 

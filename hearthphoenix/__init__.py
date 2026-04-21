@@ -1,16 +1,31 @@
-"""HearthPhoenix — Self-healing service framework."""
+"""HearthPhoenix — Supervisor/worker harness with hotswap capability."""
 
-from .core import HearthPhoenixService
-from .snapshot import SnapshotManager
-from .health import HealthMonitor, CrashLoopDetector
-from .updater import SelfUpdater
+from .contracts import (
+    Contract,
+    ContractViolationError,
+    invariant,
+    postcondition,
+    precondition,
+)
+from .health import CrashLoopDetector, HealthCheck, HealthResult, HealthStatus
+from .lifecycle import WorkerLifecycle
+from .snapshot import Snapshot, SnapshotManager
+from .supervisor import Supervisor
+
+__version__ = "0.2.0"
 
 __all__ = [
-    "HearthPhoenixService",
+    "Contract",
+    "ContractViolationError",
+    "precondition",
+    "postcondition",
+    "invariant",
+    "Supervisor",
+    "WorkerLifecycle",
     "SnapshotManager",
-    "HealthMonitor",
+    "Snapshot",
+    "HealthCheck",
+    "HealthResult",
+    "HealthStatus",
     "CrashLoopDetector",
-    "SelfUpdater",
 ]
-
-__version__ = "0.1.0"

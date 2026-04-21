@@ -1,8 +1,4 @@
-"""Versioned snapshot management for self-healing services.
-
-Extracted pattern: always keep a known-good `.safe` backup plus an
-arbitrary number of timestamped versioned snapshots.
-"""
+"""SnapshotManager with timestamped backups and .safe promotion."""
 
 from __future__ import annotations
 
@@ -12,15 +8,17 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+
+from .contracts import Contract, ContractViolationError, precondition, postcondition
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
-class SnapshotInfo:
+class Snapshot:
     """Metadata describing a single snapshot."""
 
+    name: str
     timestamp: str
     label: str | None
     source_path: Path
@@ -31,20 +29,11 @@ class SnapshotInfo:
 
     @property
     def is_safe(self) -> bool:
-        """True when this snapshot is the promoted safe version."""
         return self.metadata.get("safe", False)
 
 
-class SnapshotManager:
-    """Manages timestamped snapshots and a designated *safe* version.
-
-    Pattern extracted from ``bridge_supervisor.ps1`` and the
-    ``/backup`` endpoint in ``claude_bridge_server.py``:
-
-    1. Every update attempt begins by snapshotting the current code.
-    2. A ``.safe`` copy is the last *known-working* version.
-    3. Arbitrary timestamped backups allow forensic inspection.
-    """
+class SnapshotManager(Contract):
+    """Manages timestamped snapshots and a designated *safe* version."""
 
     SAFE_NAME = "safe"
     META_NAME = "snapshots.json"
@@ -56,46 +45,36 @@ class SnapshotManager:
         self._meta_path = self.snapshot_dir / self.META_NAME
         self._meta: dict[str, dict] = self._load_meta()
 
-    def create_snapshot(
-        self,
-        source: str | Path,
-        label: str | None = None,
-        extra_metadata: dict | None = None,
-    ) -> SnapshotInfo:
-        """Copy *source* into the snapshot directory with a timestamp.
-
-        Args:
-            source: File or directory to snapshot.
-            label: Optional human-readable label (e.g. "pre-v2.4-update").
-            extra_metadata: Any additional JSON-serialisable metadata.
-
-        Returns:
-            A :class:`SnapshotInfo` describing the created snapshot.
-        """
-        source_path = Path(source).expanduser().resolve()
-        if not source_path.exists():
-            raise FileNotFoundError(f"Cannot snapshot missing path: {source_path}")
-
+    @precondition(lambda self, source_path, label=None: Path(source_path).exists())
+    @postcondition(lambda result, self, source_path, label=None: result.snapshot_path.exists())
+    def snapshot(self, source_path: str | Path, label: str | None = None) -> Snapshot:
+        source_path = Path(source_path).expanduser().resolve()
         timestamp = time.strftime("%Y%m%d-%H%M%S")
         name = f"{source_path.name}.{timestamp}"
         dest = self.snapshot_dir / name
+        counter = 1
+        while dest.exists():
+            name = f"{source_path.name}.{timestamp}-{counter}"
+            dest = self.snapshot_dir / name
+            counter += 1
 
         if source_path.is_dir():
             shutil.copytree(source_path, dest)
         else:
             shutil.copy2(source_path, dest)
 
-        info = SnapshotInfo(
+        info = Snapshot(
+            name=name,
             timestamp=timestamp,
             label=label,
             source_path=source_path,
             snapshot_path=dest,
             size=dest.stat().st_size if dest.is_file() else self._dir_size(dest),
             created_at=time.time(),
-            metadata={**(extra_metadata or {}), "label": label},
+            metadata={"label": label},
         )
 
-        self._meta[dest.name] = {
+        self._meta[name] = {
             "timestamp": info.timestamp,
             "label": info.label,
             "source": str(info.source_path),
@@ -104,79 +83,92 @@ class SnapshotManager:
             **info.metadata,
         }
         self._write_meta()
-        self._prune_old()
+        self.prune(keep=self.max_snapshots)
 
         logger.info("Snapshot created: %s -> %s", source_path, dest)
         return info
 
-    def promote_to_safe(self, snapshot_name: str | Path) -> Path:
-        """Copy an existing snapshot over the ``safe`` slot.
-
-        This is the *manual* equivalent of the supervisor deciding a
-        version is stable enough to become the fallback target.
-        """
-        snap = self.snapshot_dir / Path(snapshot_name).name
-        if not snap.exists():
-            raise FileNotFoundError(f"Snapshot not found: {snap}")
-
+    @precondition(lambda self, snapshot: snapshot.snapshot_path.exists())
+    def promote(self, snapshot: Snapshot) -> None:
         safe = self.snapshot_dir / self.SAFE_NAME
-        if safe.exists():
-            if safe.is_dir():
+        if safe.exists() or safe.is_symlink():
+            if safe.is_dir() and not safe.is_symlink():
                 shutil.rmtree(safe)
             else:
                 safe.unlink()
 
-        if snap.is_dir():
-            shutil.copytree(snap, safe)
-        else:
-            shutil.copy2(snap, safe)
+        try:
+            safe.symlink_to(
+                snapshot.snapshot_path.resolve(),
+                target_is_directory=snapshot.snapshot_path.is_dir(),
+            )
+        except OSError:
+            # Fallback for Windows or when symlinks aren't supported
+            if snapshot.snapshot_path.is_dir():
+                shutil.copytree(snapshot.snapshot_path, safe)
+            else:
+                shutil.copy2(snapshot.snapshot_path, safe)
 
-        key = snap.name
-        if key in self._meta:
-            self._meta[key]["safe"] = True
-            self._write_meta()
+        self._meta[snapshot.name]["safe"] = True
+        self._write_meta()
+        logger.info("Promoted %s to safe slot", snapshot.name)
 
-        logger.info("Promoted %s to safe slot: %s", snap.name, safe)
-        return safe
+    @precondition(lambda self, target_path: self.get_safe_path() is not None)
+    def restore(self, target_path: str | Path) -> Path:
+        safe = self.get_safe_path()
+        if safe is None:
+            raise ContractViolationError("No safe snapshot available to restore")
 
-    def restore_snapshot(self, snapshot_name: str | Path, destination: str | Path) -> Path:
-        """Restore a snapshot to *destination*.
-
-        This is used by the rollback mechanism when a health check fails.
-        """
-        snap = self.snapshot_dir / Path(snapshot_name).name
-        if not snap.exists():
-            raise FileNotFoundError(f"Snapshot not found: {snap}")
-
-        dest = Path(destination).expanduser().resolve()
+        dest = Path(target_path).expanduser().resolve()
         if dest.exists():
             if dest.is_dir():
                 shutil.rmtree(dest)
             else:
                 dest.unlink()
 
-        if snap.is_dir():
-            shutil.copytree(snap, dest)
+        if safe.is_dir():
+            shutil.copytree(safe, dest)
         else:
-            shutil.copy2(snap, dest)
+            shutil.copy2(safe, dest)
 
-        logger.info("Restored %s -> %s", snap, dest)
+        logger.info("Restored %s -> %s", safe, dest)
         return dest
 
-    def get_safe_version(self) -> Path | None:
-        """Return the path to the known-good safe backup, if any."""
+    def prune(self, keep: int = 5) -> None:
+        safe = self.get_safe_path()
+        safe_target = safe.resolve() if safe and safe.is_symlink() else None
+        snaps = [
+            p
+            for p in self.snapshot_dir.iterdir()
+            if p.name in self._meta
+        ]
+        snaps.sort(key=lambda p: self._meta[p.name].get("created_at", p.stat().st_mtime), reverse=True)
+        for old in snaps[keep:]:
+            # Protect the safe symlink target from pruning
+            if safe_target is not None and old.resolve() == safe_target:
+                continue
+            if old.is_dir():
+                shutil.rmtree(old)
+            else:
+                old.unlink()
+            self._meta.pop(old.name, None)
+            logger.debug("Pruned old snapshot: %s", old.name)
+        if len(snaps) > keep:
+            self._write_meta()
+
+    def get_safe_path(self) -> Path | None:
         safe = self.snapshot_dir / self.SAFE_NAME
         return safe if safe.exists() else None
 
-    def list_snapshots(self) -> list[SnapshotInfo]:
-        """Return all snapshots ordered newest-first."""
-        infos: list[SnapshotInfo] = []
+    def list_snapshots(self) -> list[Snapshot]:
+        infos: list[Snapshot] = []
         for entry in self.snapshot_dir.iterdir():
-            if entry.name == self.META_NAME or entry.name == self.SAFE_NAME:
+            if entry.name in (self.META_NAME, self.SAFE_NAME):
                 continue
             meta = self._meta.get(entry.name, {})
             infos.append(
-                SnapshotInfo(
+                Snapshot(
+                    name=entry.name,
                     timestamp=meta.get("timestamp", entry.name.split(".")[-1]),
                     label=meta.get("label"),
                     source_path=Path(meta.get("source", "")),
@@ -201,24 +193,6 @@ class SnapshotManager:
     def _write_meta(self) -> None:
         with self._meta_path.open("w", encoding="utf-8") as fh:
             json.dump(self._meta, fh, indent=2, default=str)
-
-    def _prune_old(self) -> None:
-        """Keep only the most recent *max_snapshots* timestamped copies."""
-        snaps = [
-            p
-            for p in self.snapshot_dir.iterdir()
-            if p.name not in (self.META_NAME, self.SAFE_NAME)
-        ]
-        snaps.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in snaps[self.max_snapshots :]:
-            if old.is_dir():
-                shutil.rmtree(old)
-            else:
-                old.unlink()
-            self._meta.pop(old.name, None)
-            logger.debug("Pruned old snapshot: %s", old.name)
-        if len(snaps) > self.max_snapshots:
-            self._write_meta()
 
     @staticmethod
     def _dir_size(path: Path) -> int:
