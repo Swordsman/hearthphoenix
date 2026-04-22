@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from hearthphoenix.capabilities import Capability
 from hearthphoenix.health import HealthCheck, HealthResult, HealthStatus
 from hearthphoenix.lifecycle import WorkerLifecycle
 from hearthphoenix.snapshot import SnapshotManager
@@ -109,6 +110,9 @@ def test_supervisor_crash_loop(tmp_worker_dir: Path):
     status = sup.status()
     # After crash loop, the supervisor should still be running and have tried to restart
     assert status["started"] is True
+    # Crash count may be 0 because crashes are cleared when a loop is detected,
+    # but restart_count should reflect the recovery attempts.
+    assert status["restart_count"] > 0, "Expected at least one restart to be recorded"
     sup.stop()
 
 
@@ -209,9 +213,10 @@ def test_supervisor_rollback_failure_degraded(tmp_worker_dir: Path):
     result = sup.update(bad_source)
     assert result["success"] is False
     assert result["action"] in ("rollback-failed", "rollback-failed-recovered")
-    # After rollback failure, supervisor attempts cold restart.
-    # If that succeeds, state may be running; if it fails, degraded.
-    assert sup.state in ("running", "degraded", "unrecoverable")
+    assert "health" in result, "Expected 'health' key in update result"
+    # After rollback failure, supervisor attempts cold restart from the same source.
+    # The source is valid (just unhealthy per health_check), so cold restart should succeed.
+    assert sup.state == "running", f"Expected running after cold restart, got {sup.state}"
     sup.stop()
 
 
@@ -315,3 +320,19 @@ def test_supervisor_state_transitions(tmp_worker_dir: Path):
     assert sup.state == "running"
     sup.stop()
     assert sup.state == "cold"
+
+
+def test_supervisor_wrap_auto_configuration(tmp_worker_dir: Path):
+    source = tmp_worker_dir / "worker.py"
+    source.write_text(
+        "import signal\n"
+        "def handler(signum, frame):\n"
+        "    pass\n"
+        "signal.signal(signal.SIGTERM, handler)\n"
+        "import time\n"
+        "time.sleep(60)\n"
+    )
+    supervisor, report = Supervisor.wrap(source, snapshot_dir=str(tmp_worker_dir / "snapshots"))
+    assert supervisor.worker_path == source
+    assert report.guarantee_level.name == "GRACEFUL"
+    assert Capability.SIGTERM_HANDLER in report.detected

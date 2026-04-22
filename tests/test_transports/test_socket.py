@@ -82,3 +82,17 @@ def test_health_check(socket_transport: SocketTransport):
 def test_is_connected(socket_transport: SocketTransport):
     socket_transport.health_check(timeout=2.0)
     assert socket_transport.is_connected() is True
+
+
+def test_windows_tcp_fallback_attributes():
+    """On platforms without AF_UNIX, SocketTransport falls back to TCP."""
+    import socket as stdlib_socket
+
+    t = SocketTransport(port=12345)
+    if hasattr(stdlib_socket, "AF_UNIX"):
+        assert t._use_unix is True
+        assert t.socket_path != ""
+    else:
+        assert t._use_unix is False
+        assert t.socket_path == ""
+        assert t.port == 12345

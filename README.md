@@ -8,9 +8,9 @@ Supervisor/worker harness with pluggable transports and hotswap capability.
 ┌─────────────┐     Transport     ┌─────────────┐
 │  Supervisor │  ◄──────────────► │   Worker    │
 │  (parent)   │   (pluggable)     │  (child)    │
-└──────┬──────┘                   └─────────────┘
-       │
-       ▼
+└─────┬───────┘                   └─────────────┘
+      │
+      ▼
 ┌──────────────┐    ┌─────────────┐
 │ SnapshotManager│   │ WorkerLifecycle│
 │  (.safe)     │    │ (spawn/kill)  │
@@ -25,7 +25,23 @@ Supervisor/worker harness with pluggable transports and hotswap capability.
 
 ## Quick Start
 
-### Supervisor
+### Minimal Wrap Example
+
+The fastest way to get started is with `Supervisor.wrap()`, which auto-detects
+worker capabilities and wires up a sensible default configuration:
+
+```python
+from hearthphoenix import Supervisor
+
+supervisor, report = Supervisor.wrap("./worker.py")
+print(report.guarantee_level)  # e.g. GuaranteeLevel.GRACEFUL
+
+supervisor.start()
+supervisor.update("./worker_v2.py")  # transactional hotswap
+supervisor.stop()
+```
+
+### Manual Supervisor Setup
 
 ```python
 from hearthphoenix import Supervisor, WorkerLifecycle, SnapshotManager
@@ -92,6 +108,171 @@ if __name__ == "__main__":
 5. **Health-check** via transport
 6. **Commit** (promote to `.safe`) or **Rollback** (restore `.safe`)
 
+## API Reference
+
+### `Supervisor`
+
+Owns transport, snapshot manager, and worker lifecycle.
+
+```python
+Supervisor(
+    transport: Transport,
+    snapshot_manager: SnapshotManager,
+    lifecycle: WorkerLifecycle,
+    health_check: Callable[[], HealthResult] | HealthCheck | None = None,
+    *,
+    worker_cmd: list[str] | None = None,
+    worker_path: str | Path | None = None,
+    crash_threshold: int = 3,
+    crash_window: float = 30.0,
+    cooldown_seconds: float = 10.0,
+)
+```
+
+**Methods:**
+
+- `start()` — Start the supervisor and the initial worker.
+- `stop()` — Stop the supervisor and worker.
+- `update(source_path)` — Transactional update: validate, snapshot, swap, health-check, commit/rollback. Returns a dict with keys `"success"`, `"action"`, and `"health"`.
+- `status()` — Return supervisor status dict including `started`, `worker_pid`, `state`, `transport_connected`, `crash_count`, `snapshots`, `guarantee_level`, etc.
+- `reconfigure(transport=None, snapshot_manager=None, lifecycle=None, health_check=None)` — Swap injected dependencies without restarting the supervisor process.
+- `classmethod wrap(script_path, **kwargs)` — Auto-configure a Supervisor based on detected capabilities. Returns `(supervisor, CapabilityReport)`.
+
+### `WorkerLifecycle`
+
+Manages the lifecycle of a worker subprocess.
+
+```python
+WorkerLifecycle(log_mode: str = "devnull")
+```
+
+`log_mode` options: `"devnull"` (default), `"inherit"`, `"file"`.
+
+**Methods:**
+
+- `spawn(cmd, config)` — Spawn a worker subprocess with config as environment variables. Returns `subprocess.Popen`.
+- `kill(proc, graceful_timeout=5.0)` — Send SIGTERM, then SIGKILL if needed. Returns `True` if graceful, `False` if SIGKILL was required.
+- `await_healthy(health_check_fn, timeout=10.0, retries=5)` — Poll until healthy or exhausted. Returns `HealthResult`.
+- `rollback_and_restart(safe_path, target_path, cmd, config)` — Restore safe version and spawn a new worker.
+
+### `SnapshotManager`
+
+Immutable versioned backups with `.safe` promotion.
+
+```python
+SnapshotManager(snapshot_dir: str | Path, max_snapshots: int = 10)
+```
+
+**Methods:**
+
+- `snapshot(source_path, label=None)` — Create a timestamped backup. Returns `Snapshot`.
+- `promote(snapshot)` — Promote a snapshot to the `.safe` slot.
+- `restore(target_path)` — Restore the safe snapshot to `target_path`. Returns the restored `Path`.
+- `prune(keep=5)` — Remove old snapshots, keeping the most recent.
+- `get_safe_path()` — Return the path to the current safe snapshot, or `None`.
+- `list_snapshots()` — Return a list of `Snapshot` objects, newest first.
+
+### `Transport` (ABC)
+
+Pluggable parent↔child communication channel.
+
+**Abstract methods:**
+
+- `configure() -> dict[str, str]` — Return environment variables for the child.
+- `health_check(timeout: float) -> HealthResult`
+- `is_connected() -> bool`
+
+**Optional hooks:**
+
+- `on_supervisor_start()`
+- `on_supervisor_stop()`
+- `shutdown(graceful=True)`
+
+**Implementations:**
+
+- `RestTransport(port=9876)` — HTTP health endpoint.
+- `SocketTransport(socket_path=None, port=None)` — Unix domain socket (TCP fallback on Windows).
+- `FileTransport(heartbeat_path=None)` — Shared JSON heartbeat file.
+- `PipeTransport()` — stdin/stdout JSON lines.
+- `CliTransport(health_cmd=None)` — Command + exit code health check.
+
+### `WorkerApp` SDK
+
+Base class for HearthPhoenix worker applications.
+
+```python
+from hearthphoenix.worker import WorkerApp
+
+app = WorkerApp()
+
+@app.health_check
+def health():
+    return {"status": "ok"}
+
+@app.run
+def main():
+    pass
+
+@app.shutdown
+def cleanup():
+    pass
+
+app.start()
+```
+
+Decorators:
+
+- `@app.health_check` — Register a health check function.
+- `@app.run` — Register the main entry point (required).
+- `@app.shutdown` — Register a shutdown handler.
+
+### `CrashLoopDetector`
+
+Sliding-window crash counter with escalation to unrecoverable.
+
+```python
+CrashLoopDetector(
+    threshold=3,
+    window_seconds=30.0,
+    max_restarts=10,
+    restart_window_seconds=300.0,
+)
+```
+
+**Methods:**
+
+- `record_crash() -> bool` — Record a crash. Returns `True` if a crash loop is detected.
+- `record_restart()` — Record a restart attempt.
+- `give_up() -> bool` — Returns `True` when max restarts within the restart window have been exceeded.
+- `reset()` — Clear all recorded crashes and restarts.
+
+**Properties:**
+
+- `crash_count` — Current number of crashes inside the window.
+- `restart_count` — Current number of restarts inside the restart window.
+
+### `configure_logging()`
+
+```python
+from hearthphoenix import configure_logging
+
+configure_logging(json_format=False, level="INFO")
+```
+
+Configure root logging for HearthPhoenix. `json_format=True` emits structured JSON logs.
+
+## Configuration
+
+HearthPhoenix respects the following environment variables:
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `HEARTPHOENIX_CONTRACTS` | Enable/disable runtime contract checking (`1` or `0`) | `1` |
+| `HEARTPHOENIX_LOG_FORMAT` | Log format: `text` or `json` | `text` |
+| `HEARTPHOENIX_LOG_LEVEL` | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` |
+
+Transport-specific variables are injected into the worker environment by each transport's `configure()` method.
+
 ## Capability Detection & Guarantee Levels
 
 HearthPhoenix can introspect a worker script to determine how safely it can be hotswapped.
@@ -141,6 +322,36 @@ report.recommendations   # suggestions to improve cooperation
 - `detected_capabilities` — list of detected capability values
 - `missing_capabilities` — list of missing capability values
 - `hotswap_risk` — consolidated risk warning string
+
+## Troubleshooting
+
+### Process leaks
+
+If workers are not shutting down cleanly, ensure your worker handles `SIGTERM`:
+
+```python
+import signal
+
+def handler(signum, frame):
+    # cleanup and exit
+    pass
+
+signal.signal(signal.SIGTERM, handler)
+```
+
+Or use the WorkerApp SDK which installs a graceful shutdown handler automatically.
+
+### Health check timeouts
+
+- Increase `timeout` and `retries` in `WorkerLifecycle.await_healthy()`.
+- Ensure the worker's health endpoint is responsive before the supervisor starts checking.
+- For `PipeTransport`, verify the worker is actually writing JSON lines to stdout.
+
+### Transport misconfiguration
+
+- Check `supervisor.status()["transport_connected"]` — if `False`, the worker may not be using the expected transport.
+- Verify environment variables: `HEARTPHOENIX_TRANSPORT` must match the transport class used by the supervisor.
+- For `SocketTransport` on Windows, ensure the port is available and not blocked by a firewall.
 
 ## Testing
 

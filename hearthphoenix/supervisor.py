@@ -143,26 +143,32 @@ class Supervisor(Contract):
         # serialized at a higher level if needed.
         if self.worker_path:
             tmp_path = self.worker_path.with_suffix('.tmp')
-            if tmp_path.exists():
-                if tmp_path.is_dir():
-                    shutil.rmtree(tmp_path)
-                else:
-                    tmp_path.unlink()
-            if source_path.is_dir():
-                shutil.copytree(source_path, tmp_path)
-            else:
-                shutil.copy2(source_path, tmp_path)
-            if tmp_path.is_dir():
-                # os.replace() cannot replace directories on Windows
-                if self.worker_path.exists():
-                    if self.worker_path.is_dir():
-                        shutil.rmtree(self.worker_path)
+            try:
+                if tmp_path.exists():
+                    if tmp_path.is_dir():
+                        shutil.rmtree(tmp_path)
                     else:
-                        self.worker_path.unlink()
-                shutil.copytree(tmp_path, self.worker_path)
-                shutil.rmtree(tmp_path)
-            else:
-                os.replace(tmp_path, self.worker_path)
+                        tmp_path.unlink()
+                if source_path.is_dir():
+                    shutil.copytree(source_path, tmp_path)
+                else:
+                    shutil.copy2(source_path, tmp_path)
+                if tmp_path.is_dir():
+                    # os.replace() cannot replace directories on Windows
+                    if self.worker_path.exists():
+                        if self.worker_path.is_dir():
+                            shutil.rmtree(self.worker_path)
+                        else:
+                            self.worker_path.unlink()
+                    shutil.copytree(tmp_path, self.worker_path)
+                else:
+                    os.replace(tmp_path, self.worker_path)
+            finally:
+                if tmp_path.exists():
+                    if tmp_path.is_dir():
+                        shutil.rmtree(tmp_path)
+                    else:
+                        tmp_path.unlink()
 
         with self._lock:
             config = self.transport.configure()
@@ -196,7 +202,7 @@ class Supervisor(Contract):
                 self._crash_detector.reset()
                 self._state = "running"
             logger.info("Update committed successfully")
-            return {"success": True, "action": "commit", "health": result}
+            return {"success": True, "action": "commit", "state": "running", "health": result}
         else:
             # Rollback
             logger.warning("Update failed health check; rolling back")
@@ -238,7 +244,7 @@ class Supervisor(Contract):
                 with self._lock:
                     self._state = "running"
                 logger.info("Rollback complete; worker restarted from safe version")
-            return {"success": False, "action": "rollback", "health": result}
+            return {"success": False, "action": "rollback", "state": "running", "health": result}
 
     def _attempt_recovery_after_rollback(self) -> dict[str, Any]:
         """Enter DEGRADED and attempt a cold restart from worker_cmd."""
@@ -253,13 +259,13 @@ class Supervisor(Contract):
                 if hasattr(self.transport, "set_process"):
                     self.transport.set_process(proc)
                 logger.info("Cold restart succeeded after rollback failure")
-                return {"success": False, "action": "rollback-failed-recovered"}
+                return {"success": False, "action": "rollback-failed-recovered", "state": "running", "health": None}
             except Exception:
                 logger.exception("Cold restart failed after rollback failure")
         with self._lock:
             self._started = False
             self._state = "degraded"
-        return {"success": False, "action": "rollback-failed", "state": "degraded"}
+        return {"success": False, "action": "rollback-failed", "state": "degraded", "health": None}
 
     def stop(self) -> None:
         """Stop the supervisor and worker."""
@@ -330,6 +336,7 @@ class Supervisor(Contract):
             "state": state,
             "transport_connected": self.transport.is_connected(),
             "crash_count": self._crash_detector.crash_count,
+            "restart_count": self._crash_detector.restart_count,
             "snapshots": len(self.snapshots.list_snapshots()),
             "safe_version_exists": self.snapshots.get_safe_path() is not None,
         }

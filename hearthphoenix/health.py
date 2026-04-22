@@ -96,15 +96,11 @@ class CrashLoopDetector:
         """Current number of crashes inside the window."""
         now = time.time()
         with self._lock:
-            while self._crashes and (now - self._crashes[0]) > self.window_seconds:
-                self._crashes.popleft()
-            return len(self._crashes)
+            return sum(1 for t in self._crashes if (now - t) <= self.window_seconds)
 
     @property
     def restart_count(self) -> int:
         """Current number of restarts inside the restart window."""
         now = time.time()
         with self._lock:
-            while self._restarts and (now - self._restarts[0]) > self.restart_window_seconds:
-                self._restarts.popleft()
-            return len(self._restarts)
+            return sum(1 for t in self._restarts if (now - t) <= self.restart_window_seconds)

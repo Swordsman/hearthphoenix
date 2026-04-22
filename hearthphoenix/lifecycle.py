@@ -66,23 +66,26 @@ class WorkerLifecycle(Contract):
         pid = os.getpid()
         log_path = log_dir / f"worker-{pid}-{timestamp}.log"
 
-        # Rotate: keep last 5 files, delete older ones
         existing = sorted(
             log_dir.glob("worker-*.log"),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
-        for old in existing[4:]:  # keep 5 most recent
-            try:
-                old.unlink()
-            except OSError:
-                pass
 
-        # If the newest file is small enough, append to it instead
         if existing and existing[0].stat().st_size < 10 * 1024 * 1024:
+            for old in existing[5:]:  # keep 5 most recent
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
             return existing[0]
-
-        return log_path
+        else:
+            for old in existing[4:]:  # make room for the new file
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            return log_path
 
     @precondition(lambda self, proc, graceful_timeout=5.0: proc.poll() is None)
     def kill(self, proc: subprocess.Popen, graceful_timeout: float = 5.0) -> bool:

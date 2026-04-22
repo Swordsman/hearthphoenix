@@ -64,7 +64,7 @@ def test_prune_keeps_recent(tmp_snapshots: Path):
     for _ in range(5):
         time.sleep(0.01)
         mgr.snapshot(source)
-    assert len(mgr.list_snapshots()) <= 3
+    assert len(mgr.list_snapshots()) == 3
 
 
 def test_list_snapshots_order(tmp_snapshots: Path):
@@ -172,3 +172,32 @@ def test_metadata_missing_rebuild(tmp_snapshots: Path):
     mgr2 = SnapshotManager(tmp_snapshots)
     snaps = mgr2.list_snapshots()
     assert len(snaps) >= 1
+
+
+def test_snapshot_directory_source(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src_pkg"
+    source_dir.mkdir()
+    (source_dir / "__init__.py").write_text("# init")
+    (source_dir / "module.py").write_text("print('hello')")
+
+    mgr = SnapshotManager(tmp_snapshots)
+    snap = mgr.snapshot(source_dir)
+    assert snap.snapshot_path.exists()
+    assert snap.snapshot_path.is_dir()
+    assert (snap.snapshot_path / "__init__.py").read_text() == "# init"
+    assert (snap.snapshot_path / "module.py").read_text() == "print('hello')"
+
+
+def test_promote_and_restore_directory(tmp_snapshots: Path):
+    source_dir = tmp_snapshots.parent / "src_pkg"
+    source_dir.mkdir()
+    (source_dir / "__init__.py").write_text("v1")
+
+    mgr = SnapshotManager(tmp_snapshots)
+    snap = mgr.snapshot(source_dir)
+    mgr.promote(snap)
+
+    # Modify source
+    (source_dir / "__init__.py").write_text("v2")
+    mgr.restore(source_dir)
+    assert (source_dir / "__init__.py").read_text() == "v1"

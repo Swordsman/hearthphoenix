@@ -58,10 +58,13 @@ class CapabilityScanner:
             logger.warning("Cannot read %s: %s", script_path, exc)
             return self._build_report(detected)
 
+        # Single-pass AST collection
+        all_nodes = list(ast.walk(tree))
+
         # Collect imports for later checks
         imported_modules: set[str] = set()
         imported_names: set[str] = set()
-        for node in ast.walk(tree):
+        for node in all_nodes:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     imported_modules.add(alias.name)
@@ -76,23 +79,23 @@ class CapabilityScanner:
                     imported_names.add(alias.asname or alias.name)
 
         # SIGTERM_HANDLER detection
-        if self._has_sigterm_handler(tree, imported_names):
+        if self._has_sigterm_handler(all_nodes, imported_names):
             detected.add(Capability.SIGTERM_HANDLER)
 
         # HEALTH_CHECK detection
-        if self._has_health_check(tree):
+        if self._has_health_check(all_nodes):
             detected.add(Capability.HEALTH_CHECK)
 
         # STATE_SERIALIZATION detection
-        if self._has_state_serialization(tree):
+        if self._has_state_serialization(all_nodes):
             detected.add(Capability.STATE_SERIALIZATION)
 
         # WORKER_APP detection
-        if self._has_worker_app(tree, imported_modules, imported_names):
+        if self._has_worker_app(all_nodes, imported_modules, imported_names):
             detected.add(Capability.WORKER_APP)
 
         # KNOWN_TRANSPORT detection
-        if self._has_known_transport(tree, imported_modules, source):
+        if self._has_known_transport(source, imported_modules):
             detected.add(Capability.KNOWN_TRANSPORT)
 
         return self._build_report(detected)
@@ -172,13 +175,13 @@ class CapabilityScanner:
 
         return risks, recommendations
 
-    def _has_sigterm_handler(self, tree: ast.AST, imported_names: set[str]) -> bool:
+    def _has_sigterm_handler(self, nodes: list[ast.AST], imported_names: set[str]) -> bool:
         # Check for install_graceful_shutdown import
         if "install_graceful_shutdown" in imported_names:
             return True
 
         # Check for signal.signal(signal.SIGTERM, ...) or signal.signal(signal.SIGINT, ...)
-        for node in ast.walk(tree):
+        for node in nodes:
             if isinstance(node, ast.Call):
                 func = node.func
                 if isinstance(func, ast.Attribute) and func.attr == "signal":
@@ -204,8 +207,8 @@ class CapabilityScanner:
                             return True
         return False
 
-    def _has_health_check(self, tree: ast.AST) -> bool:
-        for node in ast.walk(tree):
+    def _has_health_check(self, nodes: list[ast.AST]) -> bool:
+        for node in nodes:
             if isinstance(node, ast.FunctionDef) and node.name in self._HEALTH_NAMES:
                 return True
             # FastAPI / Flask decorators: @app.get('/health') or @app.route('/health')
@@ -232,14 +235,14 @@ class CapabilityScanner:
                                         return True
         return False
 
-    def _has_state_serialization(self, tree: ast.AST) -> bool:
-        for node in ast.walk(tree):
+    def _has_state_serialization(self, nodes: list[ast.AST]) -> bool:
+        for node in nodes:
             if isinstance(node, ast.FunctionDef) and node.name in self._STATE_NAMES:
                 return True
         return False
 
     def _has_worker_app(
-        self, tree: ast.AST, imported_modules: set[str], imported_names: set[str]
+        self, nodes: list[ast.AST], imported_modules: set[str], imported_names: set[str]
     ) -> bool:
         # Check imports from hearthphoenix.worker
         if any("hearthphoenix.worker" in mod for mod in imported_modules):
@@ -247,7 +250,7 @@ class CapabilityScanner:
         if "WorkerApp" in imported_names:
             return True
         # Check for subclassing WorkerApp
-        for node in ast.walk(tree):
+        for node in nodes:
             if isinstance(node, ast.ClassDef):
                 for base in node.bases:
                     if isinstance(base, ast.Name) and base.id == "WorkerApp":
@@ -259,7 +262,7 @@ class CapabilityScanner:
         return False
 
     def _has_known_transport(
-        self, tree: ast.AST, imported_modules: set[str], source: str
+        self, source: str, imported_modules: set[str]
     ) -> bool:
         # Check for HEARTPHOENIX_TRANSPORT literal in source
         if "HEARTPHOENIX_TRANSPORT" in source:

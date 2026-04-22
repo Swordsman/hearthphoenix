@@ -38,8 +38,10 @@ def test_kill_force(lifecycle: WorkerLifecycle):
     ]
     proc = lifecycle.spawn(cmd, {})
     assert proc.poll() is None
+    time.sleep(0.3)  # Allow child to install signal handler
     result = lifecycle.kill(proc, graceful_timeout=0.5)
     # Should need SIGKILL
+    assert result is False
     assert proc.poll() is not None
 
 
@@ -119,6 +121,8 @@ def test_spawn_log_mode_file(tmp_path: Path):
     proc.wait(timeout=5.0)
     assert proc.returncode == 0
 
-    # Verify log file was written
+    # Verify log file was written and contains worker output
     logs = list(log_dir.glob("worker-*.log"))
     assert len(logs) >= 1
+    combined = "\n".join(log.read_text(encoding="utf-8") for log in logs)
+    assert "hello from worker" in combined
