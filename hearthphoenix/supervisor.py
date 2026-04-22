@@ -152,7 +152,17 @@ class Supervisor(Contract):
                 shutil.copytree(source_path, tmp_path)
             else:
                 shutil.copy2(source_path, tmp_path)
-            os.replace(tmp_path, self.worker_path)
+            if tmp_path.is_dir():
+                # os.replace() cannot replace directories on Windows
+                if self.worker_path.exists():
+                    if self.worker_path.is_dir():
+                        shutil.rmtree(self.worker_path)
+                    else:
+                        self.worker_path.unlink()
+                shutil.copytree(tmp_path, self.worker_path)
+                shutil.rmtree(tmp_path)
+            else:
+                os.replace(tmp_path, self.worker_path)
 
         with self._lock:
             config = self.transport.configure()
@@ -377,13 +387,12 @@ class Supervisor(Contract):
             if not py_files:
                 raise ValueError("Source directory contains no Python files")
             if import_check:
-                # Attempt to import the package in a subprocess
+                # Find the first non-__init__.py file to import-check
                 for py_file in py_files:
-                    rel = py_file.relative_to(source_path)
-                    if rel.name == "__init__.py":
+                    if py_file.name == "__init__.py":
                         continue
-                # Attempt import of the top-level directory as a package
-                self._import_check_source(source_path)
+                    self._import_check_source(py_file)
+                    break
         elif source_path.suffix == ".py":
             # Syntax check
             compile(source_path.read_text(encoding="utf-8"), str(source_path), "exec")

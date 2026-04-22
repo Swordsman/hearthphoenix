@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import select
+import queue
 import subprocess
+import threading
 import time
 from typing import Any
 
@@ -22,11 +22,39 @@ class PipeTransport(Transport):
     def __init__(self) -> None:
         self._proc: subprocess.Popen | None = None
         self._connected = False
+        self._reader_thread: threading.Thread | None = None
+        self._queue: queue.Queue[bytes] = queue.Queue()
+        self._stop_reader = threading.Event()
 
     def set_process(self, proc: subprocess.Popen) -> None:
         """Bind this transport to a worker subprocess."""
         self._proc = proc
         self._connected = proc.poll() is None
+        self._start_reader()
+
+    def _start_reader(self) -> None:
+        self._stop_reader.clear()
+        self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._reader_thread.start()
+
+    def _reader_loop(self) -> None:
+        if self._proc is None or self._proc.stdout is None:
+            return
+        try:
+            while not self._stop_reader.is_set():
+                line = self._proc.stdout.readline()
+                if not line:
+                    break
+                self._queue.put(line)
+        except Exception:
+            pass
+
+    def _drain_queue(self) -> None:
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
 
     def configure(self) -> dict[str, str]:
         return {
@@ -65,6 +93,10 @@ class PipeTransport(Transport):
 
     def on_supervisor_stop(self) -> None:
         self.shutdown()
+        self._stop_reader.set()
+        if self._reader_thread is not None:
+            self._reader_thread.join(timeout=1.0)
+            self._reader_thread = None
         self._proc = None
 
     def _send(self, msg: dict[str, Any]) -> None:
@@ -89,44 +121,28 @@ class PipeTransport(Transport):
                 status=HealthStatus.UNHEALTHY, message=f"Send error: {exc}"
             )
 
-        # Non-blocking read with timeout using os.read on the fileno
-        stdout = self._proc.stdout
-        fd = stdout.fileno()
         end_time = time.time() + timeout
-        buf = b""
         while time.time() < end_time:
-            if hasattr(select, "select"):
-                readable, _, _ = select.select([fd], [], [], 0.1)
-                if not readable:
-                    if self._proc.poll() is not None:
-                        # Process died while waiting
-                        break
-                    continue
             try:
-                chunk = os.read(fd, 4096)
-            except (OSError, BlockingIOError):
-                chunk = b""
-            if not chunk:
+                line = self._queue.get(timeout=0.1)
+            except queue.Empty:
                 if self._proc.poll() is not None:
+                    # Process died while waiting
                     break
-                time.sleep(0.05)
                 continue
-            buf += chunk
-            if b"\n" in buf:
-                line, _, _ = buf.partition(b"\n")
-                try:
-                    data = json.loads(line.decode("utf-8"))
-                except json.JSONDecodeError as exc:
-                    return HealthResult(
-                        status=HealthStatus.UNHEALTHY,
-                        message=f"Invalid JSON response: {exc}",
-                    )
-                status = (
-                    HealthStatus.HEALTHY
-                    if data.get("status") == "healthy"
-                    else HealthStatus.UNHEALTHY
+            try:
+                data = json.loads(line.decode("utf-8"))
+            except json.JSONDecodeError as exc:
+                return HealthResult(
+                    status=HealthStatus.UNHEALTHY,
+                    message=f"Invalid JSON response: {exc}",
                 )
-                return HealthResult(status=status, message=str(data))
+            status = (
+                HealthStatus.HEALTHY
+                if data.get("status") == "healthy"
+                else HealthStatus.UNHEALTHY
+            )
+            return HealthResult(status=status, message=str(data))
 
         return HealthResult(
             status=HealthStatus.UNHEALTHY,

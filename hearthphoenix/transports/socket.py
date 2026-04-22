@@ -7,6 +7,7 @@ import logging
 import os
 import socket
 import tempfile
+import uuid
 
 from ..health import HealthResult, HealthStatus
 from .base import Transport
@@ -21,7 +22,7 @@ class SocketTransport(Transport):
         self._use_unix = hasattr(socket, "AF_UNIX")
         if self._use_unix:
             self.socket_path = socket_path or os.path.join(
-                tempfile.gettempdir(), "hearthphoenix.sock"
+                tempfile.gettempdir(), f"hearthphoenix_{uuid.uuid4().hex[:8]}.sock"
             )
             self.port = port
         else:

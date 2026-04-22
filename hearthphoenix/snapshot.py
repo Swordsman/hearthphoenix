@@ -164,8 +164,9 @@ class SnapshotManager(Contract):
                 self._write_meta()
 
     def get_safe_path(self) -> Path | None:
-        safe = self.snapshot_dir / self.SAFE_NAME
-        return safe if safe.exists() else None
+        with self._lock:
+            safe = self.snapshot_dir / self.SAFE_NAME
+            return safe if safe.exists() else None
 
     def list_snapshots(self) -> list[Snapshot]:
         with self._lock:

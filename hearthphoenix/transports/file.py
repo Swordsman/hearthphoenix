@@ -7,6 +7,7 @@ import logging
 import os
 import tempfile
 import time
+import uuid
 
 from ..health import HealthResult, HealthStatus
 from .base import Transport
@@ -21,7 +22,7 @@ class FileTransport(Transport):
 
     def __init__(self, heartbeat_path: str | None = None) -> None:
         self.heartbeat_path = heartbeat_path or os.path.join(
-            tempfile.gettempdir(), self.HEARTBEAT_FILE
+            tempfile.gettempdir(), f"hearthphoenix_{uuid.uuid4().hex[:8]}_heartbeat.json"
         )
 
     def configure(self) -> dict[str, str]:
