@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .capabilities import Capability, CapabilityScanner, CapabilityReport, GuaranteeLevel
-from .contracts import Contract, precondition
+from .contracts import (
+    Contract,
+    VerificationReport,
+    precondition,
+    run_contract_verification,
+)
 from .health import HealthCheck, HealthResult, HealthStatus, CrashLoopDetector
 from .lifecycle import WorkerLifecycle
 from .snapshot import SnapshotManager
@@ -56,6 +61,8 @@ class Supervisor(Contract):
         self._monitor_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._capability_report: CapabilityReport | None = None
+        self._verification_report: VerificationReport | None = None
+        self._prior_verification_report: VerificationReport | None = None
 
     @property
     def state(self) -> str:
@@ -87,6 +94,33 @@ class Supervisor(Contract):
             return self.health_check.check()
         return self.health_check()
 
+    def _run_contract_verification_if_applicable(self) -> VerificationReport | None:
+        """Run contract verification on the worker file if it supports WorkerContract.
+
+        Returns the report, or ``None`` if the worker file is not a Python
+        file or does not contain a WorkerContract subclass.
+        """
+        if (
+            self.worker_path is None
+            or not self.worker_path.exists()
+            or self.worker_path.suffix != ".py"
+        ):
+            return None
+        try:
+            report = run_contract_verification(self.worker_path)
+            # Only store if there are declared operations (WorkerContract detected)
+            if report.verified:
+                logger.info(
+                    "Contract verification complete: %d verified, %d unverified",
+                    sum(1 for v in report.verified.values() if v),
+                    len(report.unverified_operations),
+                )
+                return report
+            return None
+        except Exception:
+            logger.debug("Contract verification skipped (not a WorkerContract worker)", exc_info=True)
+            return None
+
     @precondition(lambda self: not self._started)
     def start(self) -> None:
         """Start the supervisor and the initial worker."""
@@ -111,6 +145,11 @@ class Supervisor(Contract):
 
         self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._monitor_thread.start()
+
+        # Run contract verification on first start (backward compatible —
+        # non-WorkerContract workers are silently skipped).
+        self._verification_report = self._run_contract_verification_if_applicable()
+
         logger.info("Supervisor started with worker PID %s", proc.pid)
 
     def update(self, source_path: str | Path) -> dict[str, Any]:
@@ -125,6 +164,9 @@ class Supervisor(Contract):
         # Snapshot current
         if self.worker_path and self.worker_path.exists():
             self.snapshots.snapshot(self.worker_path, label="pre-update")
+
+        # Save prior verification state for rollback
+        self._prior_verification_report = self._verification_report
 
         with self._lock:
             # Stop old worker
@@ -190,6 +232,9 @@ class Supervisor(Contract):
             )
 
         if result.status == HealthStatus.HEALTHY:
+            # Run contract verification on the new worker
+            new_report = self._run_contract_verification_if_applicable()
+
             # Commit
             new_snap = (
                 self.snapshots.snapshot(self.worker_path, label="post-update")
@@ -201,6 +246,8 @@ class Supervisor(Contract):
             with self._lock:
                 self._crash_detector.reset()
                 self._state = "running"
+                if new_report is not None:
+                    self._verification_report = new_report
             logger.info("Update committed successfully")
             return {"success": True, "action": "commit", "state": "running", "health": result}
         else:
@@ -211,6 +258,8 @@ class Supervisor(Contract):
                     self.lifecycle.kill(self._proc, graceful_timeout=3.0)
                 self._proc = None
                 self._state = "rolling_back"
+                # Restore prior verification state
+                self._verification_report = self._prior_verification_report
 
                 safe = self.snapshots.get_safe_path()
                 if safe and self.worker_path:
@@ -355,6 +404,30 @@ class Supervisor(Contract):
             result["hotswap_risk"] = (
                 "Capabilities not scanned; assume lowest guarantee."
             )
+
+        # Per-operation guarantee matrix from verified contracts
+        vreport = getattr(self, "_verification_report", None)
+        if vreport is not None and vreport.matrix:
+            result["per_operation_guarantees"] = vreport.matrix
+            result["verification_status"] = (
+                "all_verified" if vreport.all_verified else "partial"
+            )
+            result["contracts_verified"] = sum(
+                1 for v in vreport.verified.values() if v
+            )
+            result["contracts_unverified"] = len(vreport.unverified_operations)
+        else:
+            result["per_operation_guarantees"] = {
+                op: "UNKNOWN"
+                for op in (
+                    "start", "stop", "restart", "health_check",
+                    "hotswap", "rollback", "state_transfer",
+                )
+            }
+            result["verification_status"] = "not_run"
+            result["contracts_verified"] = 0
+            result["contracts_unverified"] = 0
+
         return result
 
     def reconfigure(

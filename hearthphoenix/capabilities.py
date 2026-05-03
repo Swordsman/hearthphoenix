@@ -26,6 +26,7 @@ class Capability(Enum):
     STATE_SERIALIZATION = "state_serialization"
     WORKER_APP = "worker_app"
     KNOWN_TRANSPORT = "known_transport"
+    CONTRACT_DECLARED = "contract_declared"
 
 
 @dataclass
@@ -93,6 +94,10 @@ class CapabilityScanner:
         # WORKER_APP detection
         if self._has_worker_app(all_nodes, imported_modules, imported_names):
             detected.add(Capability.WORKER_APP)
+
+        # CONTRACT_DECLARED detection — @contract decorators in AST
+        if self._has_contract_declared(all_nodes, imported_names):
+            detected.add(Capability.CONTRACT_DECLARED)
 
         # KNOWN_TRANSPORT detection
         if self._has_known_transport(source, imported_modules):
@@ -171,6 +176,14 @@ class CapabilityScanner:
             recommendations.append(
                 "Use `HEARTPHOENIX_TRANSPORT` environment variable or import from "
                 "`hearthphoenix.transports`."
+            )
+        if Capability.CONTRACT_DECLARED not in detected:
+            risks.append(
+                "No @contract decorators detected; per-operation guarantees unavailable."
+            )
+            recommendations.append(
+                "Subclass WorkerContract and use @contract(Operation.XXX) to declare "
+                "supported operations with specific guarantee levels."
             )
 
         return risks, recommendations
@@ -258,6 +271,27 @@ class CapabilityScanner:
                     if isinstance(base, ast.Attribute):
                         # e.g. worker.WorkerApp or hearthphoenix.worker.WorkerApp
                         if base.attr == "WorkerApp":
+                            return True
+        return False
+
+    def _has_contract_declared(
+        self, nodes: list[ast.AST], imported_names: set[str]
+    ) -> bool:
+        """Detect @contract(Operation.XXX) decorator usage in worker source.
+
+        Checks for:
+
+        1. Import of ``contract`` from ``hearthphoenix.contracts``.
+        2. AST decorator calls matching ``contract(...)``.
+        """
+        if "contract" in imported_names:
+            return True
+        for node in nodes:
+            if isinstance(node, ast.FunctionDef):
+                for decorator in node.decorator_list:
+                    if isinstance(decorator, ast.Call):
+                        dec_func = decorator.func
+                        if isinstance(dec_func, ast.Name) and dec_func.id == "contract":
                             return True
         return False
 
