@@ -1,0 +1,843 @@
+{
+  "epic": {
+    "id": "hearthphoenix-phase2",
+    "title": "HearthPhoenix Phase 2 — Per-Operation Guarantee Matrix",
+    "description": "Replace the monolithic GuaranteeLevel (0-4) with a per-operation guarantee matrix. Implement WorkerContract declaration API, runtime contract verification with caching, and downgrade rules for detected failures. Integrate into supervisor and capabilities scanner."
+  },
+  "queues": [
+    {
+      "id": "contract-system",
+      "name": "Contract System — WorkerContract API",
+      "purpose": "Build the WorkerContract base class and @contract decorator that workers use to declare which operations they support.",
+      "inputs": ["Existing Contract base class (hearthphoenix/contracts.py)"],
+      "outputs": ["WorkerContract class", "@contract decorator", "Operation enum"],
+      "success_criteria": [
+        "WorkerContract inherits from Contract and accepts @contract declarations",
+        "@contract decorator maps operation names to method references",
+        "Operation enum covers all 7 operations from the checklist"
+      ]
+    },
+    {
+      "id": "guarantee-matrix",
+      "name": "Per-Operation Guarantee Matrix",
+      "purpose": "Build the guarantee levels enum and per-operation matrix computation engine.",
+      "inputs": ["Operation enum from contract-system", "Existing Capability enum (capabilities.py)"],
+      "outputs": ["PerOperationGuarantee enum", "GuaranteeMatrix class that computes per-operation guarantees"],
+      "success_criteria": [
+        "GUARANTEED, BEST_EFFORT, NOT_SUPPORTED, UNKNOWN levels exist",
+        "Matrix maps each operation to a guarantee level based on detected capabilities",
+        "start is always GUARANTEED regardless of capabilities",
+        "rollback is always GUARANTEED (snapshots always work)"
+      ]
+    },
+    {
+      "id": "runtime-verification",
+      "name": "Runtime Contract Verification",
+      "purpose": "Build the runtime verifier that tests each declared contract in isolation and caches results.",
+      "inputs": ["WorkerContract from contract-system", "GuaranteeMatrix from guarantee-matrix"],
+      "outputs": ["ContractVerifier class", "verified_contracts.json cache", "downgrade pipeline"],
+      "success_criteria": [
+        "Verifier tests each @contract-decorated method in a subprocess",
+        "Verified contracts are cached to ~/.hearthphoenix/<worker_hash>/verified_contracts.json",
+        "Unverified contracts = BEST_EFFORT, not GUARANTEED",
+        "Downgrade rules fire on SIGTERM ignored, health timeout, health 500, serialize/deserialize errors"
+      ]
+    },
+    {
+      "id": "supervisor-integration",
+      "name": "Supervisor & Capabilities Integration",
+      "purpose": "Wire contract verification into supervisor start/update flows, add @contract detection to capabilities scanner, update status output.",
+      "inputs": ["ContractVerifier from runtime-verification", "Existing Supervisor class", "Existing CapabilityScanner"],
+      "outputs": ["Updated supervisor.py with contract verification", "Updated capabilities.py with @contract AST detection", "Updated supervisor.status() with per-operation guarantees"],
+      "success_criteria": [
+        "supervisor.start() runs contract verification on first start",
+        "supervisor.update() re-runs contract verification on hotswap",
+        "CapabilityScanner detects @contract decorators via AST",
+        "supervisor.status() includes per-operation guarantee matrix"
+      ]
+    },
+    {
+      "id": "testing",
+      "name": "Testing — Phase 2 Contracts & Guarantees",
+      "purpose": "Comprehensive tests for declaration, verification, downgrade, guarantee matrix computation, and supervisor integration.",
+      "inputs": ["All implementation modules from other queues"],
+      "outputs": ["Tests for contracts, guarantees, verification, and integration"],
+      "success_criteria": [
+        "Contract declared + honored → GUARANTEED (test passes)",
+        "Contract declared + violated → downgraded to BEST_EFFORT",
+        "Contract not declared → NOT_SUPPORTED",
+        "Contract verification cached and reused",
+        "Contract downgrade persists across restarts",
+        "Supervisor.status() shows per-operation guarantees"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "(contract-system).(worker-contract).(operation-enum)",
+      "queue_id": "contract-system",
+      "subsystem": "worker-contract",
+      "component": "operation-enum",
+      "name": "Define Operation enum",
+      "description": "Create an Operation enum in contracts.py with values: START, STOP, RESTART, HEALTH_CHECK, HOTSWAP, ROLLBACK, STATE_TRANSFER. Each value carries metadata about what capability is required for GUARANTEED status.",
+      "inputs": ["Phase 2 checklist operation table"],
+      "input_artifacts": ["hearthphoenix/contracts.py"],
+      "outputs": ["Operation enum with 7 values"],
+      "output_artifacts": ["hearthphoenix/contracts.py (modified)"],
+      "dependencies": [],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 400,
+        "notes": "Simple enum definition with metadata fields"
+      },
+      "acceptance_criteria": [
+        "Operation enum has all 7 values from checklist",
+        "Each value carries required_capability field (or None)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Add to existing contracts.py alongside Contract base class"
+      }
+    },
+    {
+      "id": "(contract-system).(worker-contract).(workercontract-base)",
+      "queue_id": "contract-system",
+      "subsystem": "worker-contract",
+      "component": "workercontract-base",
+      "name": "Create WorkerContract base class",
+      "description": "Create WorkerContract class inheriting from Contract. It holds a registry mapping Operation values to method references. Provides a get_contract(operation) lookup method. File: hearthphoenix/contracts.py",
+      "inputs": ["Operation enum", "Existing Contract base class"],
+      "input_artifacts": ["hearthphoenix/contracts.py"],
+      "outputs": ["WorkerContract class with operation registry"],
+      "output_artifacts": ["hearthphoenix/contracts.py (modified)"],
+      "dependencies": ["(contract-system).(worker-contract).(operation-enum)"],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 500,
+        "notes": "Registry + get_contract lookup, inherits from Contract"
+      },
+      "acceptance_criteria": [
+        "WorkerContract subclasses can declare methods with @contract decorator",
+        "get_contract(Operation.STOP) returns the registered method or None",
+        "Inherits Contract's @precondition/@postcondition/@invariant support"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Depends on operation-enum for Operation enum values"
+      }
+    },
+    {
+      "id": "(contract-system).(worker-contract).(contract-decorator)",
+      "queue_id": "contract-system",
+      "subsystem": "worker-contract",
+      "component": "contract-decorator",
+      "name": "Implement @contract decorator",
+      "description": "Create @contract(operation) decorator that registers a method against an Operation in the WorkerContract's registry. Must work on WorkerContract subclasses. Should validate that the operation parameter is a valid Operation enum value.",
+      "inputs": ["WorkerContract class", "Operation enum"],
+      "input_artifacts": ["hearthphoenix/contracts.py"],
+      "outputs": ["@contract decorator with validation"],
+      "output_artifacts": ["hearthphoenix/contracts.py (modified)"],
+      "dependencies": ["(contract-system).(worker-contract).(workercontract-base)"],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 450,
+        "notes": "Decorator + validation logic"
+      },
+      "acceptance_criteria": [
+        "@contract(Operation.STOP) decorator registers method on WorkerContract",
+        "Raises TypeError if argument is not an Operation enum value",
+        "Multiple @contract decorators on different methods work correctly"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Final piece of WorkerContract API"
+      }
+    },
+    {
+      "id": "(guarantee-matrix).(guarantees).(guarantee-enum)",
+      "queue_id": "guarantee-matrix",
+      "subsystem": "guarantees",
+      "component": "guarantee-enum",
+      "name": "Create PerOperationGuarantee enum",
+      "description": "Create PerOperationGuarantee enum with GUARANTEED, BEST_EFFORT, NOT_SUPPORTED, UNKNOWN values. Each should carry weight for sorting/comparison. Create new file: hearthphoenix/guarantees.py",
+      "inputs": ["Phase 2 checklist guarantee levels specification"],
+      "input_artifacts": [],
+      "outputs": ["PerOperationGuarantee enum", "hearthphoenix/guarantees.py"],
+      "output_artifacts": ["hearthphoenix/guarantees.py"],
+      "dependencies": [],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 300,
+        "notes": "New file with enum + weight ordering"
+      },
+      "acceptance_criteria": [
+        "GUARANTEED, BEST_EFFORT, NOT_SUPPORTED, UNKNOWN are defined",
+        "Enum supports comparison (GUARANTEED > BEST_EFFORT > NOT_SUPPORTED > UNKNOWN)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "New file, no dependencies on contract-system tasks"
+      }
+    },
+    {
+      "id": "(guarantee-matrix).(guarantees).(matrix-core)",
+      "queue_id": "guarantee-matrix",
+      "subsystem": "guarantees",
+      "component": "matrix-core",
+      "name": "Build per-operation guarantee matrix",
+      "description": "Implement GuaranteeMatrix class that computes per-operation guarantee levels from detected capabilities. Maps each Operation to a PerOperationGuarantee based on capability presence. start→GUARANTEED always, rollback→GUARANTEED always, other ops depend on capability detection. File: hearthphoenix/guarantees.py",
+      "inputs": ["PerOperationGuarantee enum", "Operation enum from contract-system", "Capability enum from capabilities.py"],
+      "input_artifacts": ["hearthphoenix/guarantees.py", "hearthphoenix/contracts.py", "hearthphoenix/capabilities.py"],
+      "outputs": ["GuaranteeMatrix class with compute(detected_capabilities) method"],
+      "output_artifacts": ["hearthphoenix/guarantees.py (modified)"],
+      "dependencies": [
+        "(guarantee-matrix).(guarantees).(guarantee-enum)",
+        "(contract-system).(worker-contract).(operation-enum)"
+      ],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 800,
+        "notes": "Matrix computation logic + edge cases"
+      },
+      "acceptance_criteria": [
+        "compute() returns dict mapping Operation->PerOperationGuarantee",
+        "start and rollback are always GUARANTEED regardless of capabilities",
+        "stop/restart are GUARANTEED with SIGTERM_HANDLER, else BEST_EFFORT",
+        "health_check/hotswap are GUARANTEED with HEALTH_CHECK, else UNKNOWN",
+        "state_transfer is GUARANTEED with STATE_SERIALIZATION, else NOT_SUPPORTED"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Can run in parallel with contract-system tasks except operation-enum dependency"
+      }
+    },
+    {
+      "id": "(guarantee-matrix).(downgrade).(downgrade-rules)",
+      "queue_id": "guarantee-matrix",
+      "subsystem": "downgrade",
+      "component": "downgrade-rules",
+      "name": "Implement contract downgrade rules",
+      "description": "Implement DowngradeEngine that applies downgrade rules when failures are detected: SIGTERM ignored → stop→BEST_EFFORT, Health timeout → health_check→BEST_EFFORT, Health 500 → health_check→NOT_SUPPORTED, serialize/deserialize raises → state_transfer→NOT_SUPPORTED, crash during state transfer → state_transfer→NOT_SUPPORTED+alert. File: hearthphoenix/guarantees.py",
+      "inputs": ["GuaranteeMatrix", "Phase 2 checklist downgrade table"],
+      "input_artifacts": ["hearthphoenix/guarantees.py"],
+      "outputs": ["DowngradeEngine with rule-based guarantee degradation"],
+      "output_artifacts": ["hearthphoenix/guarantees.py (modified)"],
+      "dependencies": ["(guarantee-matrix).(guarantees).(matrix-core)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 700,
+        "notes": "5 downgrade rules + state management"
+      },
+      "acceptance_criteria": [
+        "Each downgrade rule from checklist is implemented",
+        "Downgraded guarantees persist in returned matrix",
+        "Crash during state_transfer triggers alert mechanism",
+        "Engine returns a result explaining what was downgraded and why"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": ""
+      }
+    },
+    {
+      "id": "(runtime-verification).(verifier).(contract-verifier)",
+      "queue_id": "runtime-verification",
+      "subsystem": "verifier",
+      "component": "contract-verifier",
+      "name": "Build runtime contract verifier",
+      "description": "Implement ContractVerifier class that tests each @contract-declared method in a subprocess isolation environment. For each declared contract, spawn a subprocess importing the worker, call the method, check if it succeeds or raises. Collect results per-operation. File: hearthphoenix/contracts.py",
+      "inputs": ["WorkerContract class with @contract methods", "GuaranteeMatrix for baseline"],
+      "input_artifacts": ["hearthphoenix/contracts.py", "hearthphoenix/guarantees.py"],
+      "outputs": ["ContractVerifier with verify(worker_path) method"],
+      "output_artifacts": ["hearthphoenix/contracts.py (modified)"],
+      "dependencies": [
+        "(contract-system).(worker-contract).(contract-decorator)",
+        "(guarantee-matrix).(guarantees).(matrix-core)"
+      ],
+      "estimated_effort": {
+        "relative_size": "L",
+        "token_estimate": 1200,
+        "notes": "Subprocess isolation, result collection, error classification"
+      },
+      "acceptance_criteria": [
+        "verify() spawns subprocess for each declared contract",
+        "Subprocess succeeds → contract marked verified",
+        "Subprocess fails → contract marked unverified with error details",
+        "Default timeout is 5.0 seconds per contract",
+        "Timeout is configurable via ContractVerifier(timeout: float = 5.0)",
+        "Contract exceeding timeout is marked unverified with error='timeout'",
+        "Returns VerificationReport with per-operation results"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Core runtime verification engine"
+      }
+    },
+    {
+      "id": "(runtime-verification).(cache).(verified-cache)",
+      "queue_id": "runtime-verification",
+      "subsystem": "cache",
+      "component": "verified-cache",
+      "name": "Implement verified_contracts.json caching",
+      "description": "Implement VerifiedContractCache that persists verification results to ~/.hearthphoenix/<worker_hash>/verified_contracts.json. Cache key is worker file hash. On re-verification, skip contracts that are already verified and worker hash matches. File: hearthphoenix/contracts.py",
+      "inputs": ["ContractVerifier", "Worker file hash computation"],
+      "input_artifacts": ["hearthphoenix/contracts.py"],
+      "outputs": ["VerifiedContractCache class with read/write/check"],
+      "output_artifacts": ["hearthphoenix/contracts.py (modified)"],
+      "dependencies": ["(runtime-verification).(verifier).(contract-verifier)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 600,
+        "notes": "JSON cache + hash-based deduplication"
+      },
+      "acceptance_criteria": [
+        "Cache stores per-operation verification status",
+        "Cache key is SHA256 of worker file contents",
+        "Hash change invalidates cache",
+        "Cache is written atomically (tmp file + rename)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Cache key is worker file hash only — imported module changes do not invalidate. This is a known limitation; document it in a comment in the implementation."
+      }
+    },
+    {
+      "id": "(runtime-verification).(downgrade).(downgrade-integration)",
+      "queue_id": "runtime-verification",
+      "subsystem": "downgrade",
+      "component": "downgrade-integration",
+      "name": "Wire downgrade logic into verifier",
+      "description": "Integrate DowngradeEngine into ContractVerifier. After verification runs, apply downgrade rules to any verified contract that failed. Unverified contracts start at BEST_EFFORT. Persist downgraded state in cache. File: hearthphoenix/contracts.py",
+      "inputs": ["ContractVerifier", "DowngradeEngine", "VerifiedContractCache"],
+      "input_artifacts": ["hearthphoenix/contracts.py", "hearthphoenix/guarantees.py"],
+      "outputs": ["End-to-end verification+downgrade pipeline"],
+      "output_artifacts": ["hearthphoenix/contracts.py (modified)"],
+      "dependencies": [
+        "(runtime-verification).(verifier).(contract-verifier)",
+        "(guarantee-matrix).(downgrade).(downgrade-rules)",
+        "(runtime-verification).(cache).(verified-cache)"
+      ],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 700,
+        "notes": "Integration logic connecting verifier → downgrade → cache"
+      },
+      "acceptance_criteria": [
+        "Unverified contracts are set to BEST_EFFORT",
+        "Verified-then-failed contracts are downgraded per rules",
+        "Downgraded state is persisted in cache",
+        "Re-verification after worker change resets downgrades"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Final piece of runtime verification queue"
+      }
+    },
+    {
+      "id": "(supervisor-integration).(supervisor).(contract-integration)",
+      "queue_id": "supervisor-integration",
+      "subsystem": "supervisor",
+      "component": "contract-integration",
+      "name": "Integrate contract verification into supervisor start/update",
+      "description": "Modify supervisor.start() to run contract verification on first start (if worker_path is set and WorkerContract is detected). Modify supervisor.update() to re-run verification on the new worker. Store the verification report in supervisor state. Rollback should restore prior verification state. File: hearthphoenix/supervisor.py",
+      "inputs": ["ContractVerifier", "VerifiedContractCache", "Supervisor class"],
+      "input_artifacts": ["hearthphoenix/supervisor.py", "hearthphoenix/contracts.py"],
+      "outputs": ["Updated supervisor with contract verification in start/update flows"],
+      "output_artifacts": ["hearthphoenix/supervisor.py (modified)"],
+      "dependencies": [
+        "(runtime-verification).(downgrade).(downgrade-integration)"
+      ],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 900,
+        "notes": "Add verification to start() and update(); rollback state management"
+      },
+      "acceptance_criteria": [
+        "supervisor.start() verifies contracts if worker_path supports WorkerContract",
+        "supervisor.update() re-verifies contracts on new worker",
+        "Verified guarantees are available via supervisor.status()",
+        "Rollback restores prior verification state",
+        "Non-WorkerContract workers are unaffected (backward compatible)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Must be backward compatible with non-WorkerContract workers"
+      }
+    },
+    {
+      "id": "(supervisor-integration).(capabilities).(contract-ast-scan)",
+      "queue_id": "supervisor-integration",
+      "subsystem": "capabilities",
+      "component": "contract-ast-scan",
+      "name": "Add @contract detection to capabilities scanner",
+      "description": "Modify CapabilityScanner to detect @contract decorators in worker source code via AST analysis. Detect @contract(Operation.XXX) patterns and add a new CONTRACT_DECLARED capability or similar marker. File: hearthphoenix/capabilities.py",
+      "inputs": ["CapabilityScanner class", "Operation enum"],
+      "input_artifacts": ["hearthphoenix/capabilities.py", "hearthphoenix/contracts.py"],
+      "outputs": ["Updated CapabilityScanner with @contract detection"],
+      "output_artifacts": ["hearthphoenix/capabilities.py (modified)"],
+      "dependencies": ["(contract-system).(worker-contract).(contract-decorator)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 600,
+        "notes": "AST pattern detection for @contract decorators"
+      },
+      "acceptance_criteria": [
+        "CapabilityScanner detects @contract decorators in worker source",
+        "scan_script() report includes CONTRACT_DECLARED if detected",
+        "Does not break existing capability detection",
+        "Works with various import styles (direct, module, alias)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Can run in parallel with supervisor integration tasks"
+      }
+    },
+    {
+      "id": "(supervisor-integration).(status).(guarantee-status)",
+      "queue_id": "supervisor-integration",
+      "subsystem": "status",
+      "component": "guarantee-status",
+      "name": "Add per-operation guarantee display to supervisor.status()",
+      "description": "Update supervisor.status() to include per_operation_guarantees dict in its output, mapping each Operation name to its current PerOperationGuarantee level. Also include verification_report summary if available. File: hearthphoenix/supervisor.py",
+      "inputs": ["Supervisor.status() method", "GuaranteeMatrix", "VerificationReport"],
+      "input_artifacts": ["hearthphoenix/supervisor.py"],
+      "outputs": ["Enhanced status() output with per-operation guarantees"],
+      "output_artifacts": ["hearthphoenix/supervisor.py (modified)"],
+      "dependencies": [
+        "(supervisor-integration).(supervisor).(contract-integration)",
+        "(guarantee-matrix).(guarantees).(matrix-core)"
+      ],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 400,
+        "notes": "Simple status output enhancement"
+      },
+      "acceptance_criteria": [
+        "status() includes per_operation_guarantees dict",
+        "status() includes verification_report or verification_status",
+        "Backward compatible with existing status consumers",
+        "Missing report shows UNKNOWN for all operations"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": ""
+      }
+    },
+    {
+      "id": "(testing).(contracts).(test-declaration)",
+      "queue_id": "testing",
+      "subsystem": "contracts",
+      "component": "test-declaration",
+      "name": "Test WorkerContract declaration and verification",
+      "description": "Write tests for: WorkerContract subclass with @contract decorators, contract registration, ContractVerifier with a mock worker that honors/breaks contracts. Test files: tests/test_contracts.py (extend), tests/test_guarantees.py (new)",
+      "inputs": ["WorkerContract", "@contract decorator", "ContractVerifier"],
+      "input_artifacts": [
+        "hearthphoenix/contracts.py",
+        "hearthphoenix/guarantees.py",
+        "tests/test_contracts.py"
+      ],
+      "outputs": ["Tests for declaration and verification"],
+      "output_artifacts": [
+        "tests/test_contracts.py (modified)",
+        "tests/test_guarantees.py (new)"
+      ],
+      "dependencies": [
+        "(runtime-verification).(verifier).(contract-verifier)"
+      ],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 800,
+        "notes": "Multiple test cases + mock worker setup"
+      },
+      "acceptance_criteria": [
+        "Test: WorkerContract subclass declares @contract methods",
+        "Test: get_contract() returns registered methods",
+        "Test: Contract declared + honored → GUARANTEED",
+        "Test: Contract declared + violated → downgraded to BEST_EFFORT",
+        "Test: Contract not declared → NOT_SUPPORTED"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": ""
+      }
+    },
+    {
+      "id": "(testing).(contracts).(test-downgrade)",
+      "queue_id": "testing",
+      "subsystem": "contracts",
+      "component": "test-downgrade",
+      "name": "Test downgrade rules and persistence",
+      "description": "Write tests for: each downgrade rule firing correctly, downgrade state persisting across verifications, cache invalidation on hash change. File: tests/test_guarantees.py",
+      "inputs": ["DowngradeEngine", "VerifiedContractCache"],
+      "input_artifacts": [
+        "hearthphoenix/guarantees.py",
+        "hearthphoenix/contracts.py",
+        "tests/test_guarantees.py"
+      ],
+      "outputs": ["Tests for downgrade rules"],
+      "output_artifacts": ["tests/test_guarantees.py (modified)"],
+      "dependencies": ["(testing).(contracts).(test-declaration)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 700,
+        "notes": "5 downgrade rules each need test cases"
+      },
+      "acceptance_criteria": [
+        "Test: SIGTERM ignored → stop downgraded to BEST_EFFORT",
+        "Test: Health timeout → health_check downgraded to BEST_EFFORT",
+        "Test: Health 500 → health_check downgraded to NOT_SUPPORTED",
+        "Test: serialize raises → state_transfer downgraded to NOT_SUPPORTED",
+        "Test: Crash during state transfer → NOT_SUPPORTED + alert"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": ""
+      }
+    },
+    {
+      "id": "(testing).(guarantees).(test-matrix)",
+      "queue_id": "testing",
+      "subsystem": "guarantees",
+      "component": "test-matrix",
+      "name": "Test guarantee matrix computation",
+      "description": "Write tests for GuaranteeMatrix.compute() with various capability combinations. Verify correct per-operation guarantees for each capability set. Test edge cases: zero capabilities, all capabilities, partial sets. File: tests/test_guarantees.py",
+      "inputs": ["GuaranteeMatrix class"],
+      "input_artifacts": [
+        "hearthphoenix/guarantees.py",
+        "tests/test_guarantees.py"
+      ],
+      "outputs": ["Tests for matrix computation"],
+      "output_artifacts": ["tests/test_guarantees.py (modified)"],
+      "dependencies": ["(guarantee-matrix).(guarantees).(matrix-core)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 600,
+        "notes": "Matrix edge cases + capability permutations"
+      },
+      "acceptance_criteria": [
+        "Test: start and rollback always GUARANTEED",
+        "Test: all capabilities → all GUARANTEED where applicable",
+        "Test: no capabilities → only start and rollback GUARANTEED",
+        "Test: partial capabilities → correct mixed result"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Can run in parallel with test-declaration since it only depends on matrix-core"
+      }
+    },
+    {
+      "id": "(testing).(integration).(test-supervisor-contracts)",
+      "queue_id": "testing",
+      "subsystem": "integration",
+      "component": "test-supervisor-contracts",
+      "name": "Integration tests for supervisor contract verification",
+      "description": "Write integration tests: supervisor.start() triggers contract verification, supervisor.update() re-verifies, supervisor.status() shows per-operation guarantees, rollback restores prior verification state. Test file: tests/test_guarantees.py or tests/integration/",
+      "inputs": ["Updated Supervisor", "ContractVerifier"],
+      "input_artifacts": [
+        "hearthphoenix/supervisor.py",
+        "tests/test_guarantees.py"
+      ],
+      "outputs": ["Integration tests for supervisor verification flow"],
+      "output_artifacts": ["tests/test_guarantees.py (modified)"],
+      "dependencies": [
+        "(supervisor-integration).(status).(guarantee-status)",
+        "(testing).(contracts).(test-declaration)"
+      ],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 800,
+        "notes": "Integration test setup with real supervisor + mock transports"
+      },
+      "acceptance_criteria": [
+        "Test: supervisor.start() runs contract verification",
+        "Test: supervisor.update() re-runs verification",
+        "Test: supervisor.status() includes per-operation guarantees",
+        "Test: rollback restores prior verification state",
+        "Test: non-WorkerContract workers are unaffected"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Requires supervisor with full contract integration"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "(contract-system).(worker-contract).(operation-enum)",
+      "to": "(contract-system).(worker-contract).(workercontract-base)",
+      "reason": "WorkerContract needs Operation enum for contract registration"
+    },
+    {
+      "from": "(contract-system).(worker-contract).(workercontract-base)",
+      "to": "(contract-system).(worker-contract).(contract-decorator)",
+      "reason": "@contract decorator registers on WorkerContract instances"
+    },
+    {
+      "from": "(contract-system).(worker-contract).(operation-enum)",
+      "to": "(guarantee-matrix).(guarantees).(matrix-core)",
+      "reason": "GuaranteeMatrix needs Operation enum to map operations to guarantees"
+    },
+    {
+      "from": "(guarantee-matrix).(guarantees).(guarantee-enum)",
+      "to": "(guarantee-matrix).(guarantees).(matrix-core)",
+      "reason": "GuaranteeMatrix uses PerOperationGuarantee enum for return values"
+    },
+    {
+      "from": "(guarantee-matrix).(guarantees).(matrix-core)",
+      "to": "(guarantee-matrix).(downgrade).(downgrade-rules)",
+      "reason": "DowngradeEngine operates on matrix results"
+    },
+    {
+      "from": "(contract-system).(worker-contract).(contract-decorator)",
+      "to": "(runtime-verification).(verifier).(contract-verifier)",
+      "reason": "ContractVerifier needs @contract-decorated methods to test"
+    },
+    {
+      "from": "(guarantee-matrix).(guarantees).(matrix-core)",
+      "to": "(runtime-verification).(verifier).(contract-verifier)",
+      "reason": "ContractVerifier uses matrix for baseline guarantee computation"
+    },
+    {
+      "from": "(runtime-verification).(verifier).(contract-verifier)",
+      "to": "(runtime-verification).(cache).(verified-cache)",
+      "reason": "VerifiedContractCache stores verifier results"
+    },
+    {
+      "from": "(runtime-verification).(verifier).(contract-verifier)",
+      "to": "(runtime-verification).(downgrade).(downgrade-integration)",
+      "reason": "Downgrade integration combines verification results with downgrade rules"
+    },
+    {
+      "from": "(guarantee-matrix).(downgrade).(downgrade-rules)",
+      "to": "(runtime-verification).(downgrade).(downgrade-integration)",
+      "reason": "DowngradeEngine provides rules for the integration"
+    },
+    {
+      "from": "(runtime-verification).(cache).(verified-cache)",
+      "to": "(runtime-verification).(downgrade).(downgrade-integration)",
+      "reason": "Downgraded results are persisted in cache"
+    },
+    {
+      "from": "(runtime-verification).(downgrade).(downgrade-integration)",
+      "to": "(supervisor-integration).(supervisor).(contract-integration)",
+      "reason": "Supervisor uses the verified+downgraded guarantee results"
+    },
+    {
+      "from": "(contract-system).(worker-contract).(contract-decorator)",
+      "to": "(supervisor-integration).(capabilities).(contract-ast-scan)",
+      "reason": "CapabilityScanner needs to detect @contract decorators"
+    },
+    {
+      "from": "(supervisor-integration).(supervisor).(contract-integration)",
+      "to": "(supervisor-integration).(status).(guarantee-status)",
+      "reason": "Supervisor.status() accesses verification report from supervisor"
+    },
+    {
+      "from": "(guarantee-matrix).(guarantees).(matrix-core)",
+      "to": "(supervisor-integration).(status).(guarantee-status)",
+      "reason": "status() uses GuaranteeMatrix for per-operation display"
+    },
+    {
+      "from": "(runtime-verification).(verifier).(contract-verifier)",
+      "to": "(testing).(contracts).(test-declaration)",
+      "reason": "Tests need the contract verifier (not full downgrade wiring) for WorkerContract/decorator/verifier stack"
+    },
+    {
+      "from": "(testing).(contracts).(test-declaration)",
+      "to": "(testing).(contracts).(test-downgrade)",
+      "reason": "Downgrade tests build on declaration test infrastructure"
+    },
+    {
+      "from": "(guarantee-matrix).(guarantees).(matrix-core)",
+      "to": "(testing).(guarantees).(test-matrix)",
+      "reason": "Matrix tests verify GuaranteeMatrix.compute()"
+    },
+    {
+      "from": "(supervisor-integration).(status).(guarantee-status)",
+      "to": "(testing).(integration).(test-supervisor-contracts)",
+      "reason": "Integration tests need full supervisor with contract status"
+    },
+    {
+      "from": "(testing).(contracts).(test-declaration)",
+      "to": "(testing).(integration).(test-supervisor-contracts)",
+      "reason": "Integration tests reuse test infrastructure from declaration tests"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "hearthphoenix-contracts",
+      "path": "hearthphoenix/contracts.py",
+      "description": "Contract system with WorkerContract, @contract decorator, ContractVerifier, cache",
+      "type": "code",
+      "produced_by": [
+        "(contract-system).(worker-contract).(operation-enum)",
+        "(contract-system).(worker-contract).(workercontract-base)",
+        "(contract-system).(worker-contract).(contract-decorator)",
+        "(runtime-verification).(verifier).(contract-verifier)",
+        "(runtime-verification).(cache).(verified-cache)",
+        "(runtime-verification).(downgrade).(downgrade-integration)"
+      ],
+      "consumed_by": [
+        "(guarantee-matrix).(guarantees).(matrix-core)",
+        "(supervisor-integration).(supervisor).(contract-integration)",
+        "(supervisor-integration).(capabilities).(contract-ast-scan)",
+        "(testing).(contracts).(test-declaration)",
+        "(testing).(contracts).(test-downgrade)"
+      ]
+    },
+    {
+      "id": "hearthphoenix-guarantees",
+      "path": "hearthphoenix/guarantees.py",
+      "description": "PerOperationGuarantee enum, GuaranteeMatrix, DowngradeEngine",
+      "type": "code",
+      "produced_by": [
+        "(guarantee-matrix).(guarantees).(guarantee-enum)",
+        "(guarantee-matrix).(guarantees).(matrix-core)",
+        "(guarantee-matrix).(downgrade).(downgrade-rules)"
+      ],
+      "consumed_by": [
+        "(runtime-verification).(verifier).(contract-verifier)",
+        "(runtime-verification).(downgrade).(downgrade-integration)",
+        "(supervisor-integration).(status).(guarantee-status)",
+        "(testing).(contracts).(test-declaration)",
+        "(testing).(contracts).(test-downgrade)",
+        "(testing).(guarantees).(test-matrix)"
+      ]
+    },
+    {
+      "id": "hearthphoenix-supervisor",
+      "path": "hearthphoenix/supervisor.py",
+      "description": "Supervisor orchestrator with contract verification integration",
+      "type": "code",
+      "produced_by": [
+        "(supervisor-integration).(supervisor).(contract-integration)",
+        "(supervisor-integration).(status).(guarantee-status)"
+      ],
+      "consumed_by": [
+        "(testing).(integration).(test-supervisor-contracts)"
+      ]
+    },
+    {
+      "id": "hearthphoenix-capabilities",
+      "path": "hearthphoenix/capabilities.py",
+      "description": "Capability scanner with @contract decorator detection",
+      "type": "code",
+      "produced_by": [
+        "(supervisor-integration).(capabilities).(contract-ast-scan)"
+      ],
+      "consumed_by": []
+    },
+    {
+      "id": "test-contracts",
+      "path": "tests/test_contracts.py",
+      "description": "Tests for WorkerContract declaration and verification",
+      "type": "test",
+      "produced_by": [
+        "(testing).(contracts).(test-declaration)"
+      ],
+      "consumed_by": []
+    },
+    {
+      "id": "test-guarantees",
+      "path": "tests/test_guarantees.py",
+      "description": "Tests for guarantee matrix, downgrade rules, and integration",
+      "type": "test",
+      "produced_by": [
+        "(testing).(contracts).(test-downgrade)",
+        "(testing).(guarantees).(test-matrix)",
+        "(testing).(integration).(test-supervisor-contracts)"
+      ],
+      "consumed_by": []
+    }
+  ],
+  "metadata": {
+    "total_tasks": 16,
+    "total_relative_size_distribution": { "S": 6, "M": 10, "L": 1 },
+    "total_estimated_tokens": 10450,
+    "critical_path_task_ids": [
+      "(contract-system).(worker-contract).(operation-enum)",
+      "(contract-system).(worker-contract).(workercontract-base)",
+      "(contract-system).(worker-contract).(contract-decorator)",
+      "(runtime-verification).(verifier).(contract-verifier)",
+      "(runtime-verification).(cache).(verified-cache)",
+      "(runtime-verification).(downgrade).(downgrade-integration)",
+      "(supervisor-integration).(supervisor).(contract-integration)",
+      "(supervisor-integration).(status).(guarantee-status)",
+      "(testing).(integration).(test-supervisor-contracts)"
+    ],
+    "critical_path_task_count": 9,
+    "parallelizable_task_groups": [
+      {
+        "group_id": "early-parallel",
+        "description": "Contract system foundation and guarantees enum — can be built simultaneously",
+        "task_ids": [
+          "(contract-system).(worker-contract).(operation-enum)",
+          "(guarantee-matrix).(guarantees).(guarantee-enum)"
+        ]
+      },
+      {
+        "group_id": "mid-parallel",
+        "description": "Guarantee matrix and capabilities scan can proceed in parallel with contract system",
+        "task_ids": [
+          "(guarantee-matrix).(guarantees).(matrix-core)",
+          "(supervisor-integration).(capabilities).(contract-ast-scan)"
+        ]
+      },
+      {
+        "group_id": "test-parallel",
+        "description": "Matrix tests can run in parallel with contract declaration tests",
+        "task_ids": [
+          "(testing).(guarantees).(test-matrix)",
+          "(testing).(contracts).(test-declaration)"
+        ]
+      }
+    ],
+    "validation_additions": [
+      {
+        "task_id": "(supervisor-integration).(capabilities).(contract-ast-scan)",
+        "reason": "Added during validation — @contract detection in capabilities scanner was in checklist but no initial task covered it explicitly"
+      }
+    ],
+    "assumptions": [
+      "Phase 1 contracts.py infrastructure (Contract, @precondition, @postcondition, @invariant) remains stable",
+      "WorkerContract will be added to existing contracts.py rather than a new file",
+      "CapabilityScanner AST infrastructure supports adding new detection patterns",
+      "Supervisor.state property and threading model remain unchanged",
+      "Tests use pytest with existing conftest fixtures",
+      "Python 3.10+ subprocess module features are available"
+    ],
+    "notes": "Phase 2 is a focused, well-scoped extension of the existing HearthPhoenix codebase. All new code goes into existing files except guarantees.py (new) and test_guarantees.py (new). The critical path is long (11 tasks) because many tasks are serialized by dependencies, but total estimated token count (~11K) is modest. Parallel opportunities exist in early-stage enums and testing phases."
+  }
+}
