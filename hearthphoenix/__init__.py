@@ -8,10 +8,23 @@ from .capabilities import (
 )
 from .contracts import (
     Contract,
+    ContractVerifier,
     ContractViolationError,
+    Operation,
+    VerificationReport,
+    VerifiedContractCache,
+    WorkerContract,
+    contract,
     invariant,
     postcondition,
     precondition,
+    run_contract_verification,
+)
+from .guarantees import (
+    DowngradeEngine,
+    DowngradeResult,
+    GuaranteeMatrix,
+    PerOperationGuarantee,
 )
 from .health import CrashLoopDetector, HealthCheck, HealthResult, HealthStatus
 from .lifecycle import WorkerLifecycle
@@ -27,10 +40,21 @@ __all__ = [
     "CapabilityScanner",
     "GuaranteeLevel",
     "Contract",
+    "ContractVerifier",
     "ContractViolationError",
+    "Operation",
+    "VerificationReport",
+    "VerifiedContractCache",
+    "WorkerContract",
+    "contract",
     "precondition",
     "postcondition",
     "invariant",
+    "run_contract_verification",
+    "DowngradeEngine",
+    "DowngradeResult",
+    "GuaranteeMatrix",
+    "PerOperationGuarantee",
     "Supervisor",
     "WorkerLifecycle",
     "SnapshotManager",
