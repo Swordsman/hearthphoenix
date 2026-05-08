@@ -196,6 +196,8 @@ class HttpAdapter(InterfaceAdapter):
         _RequestHandler.adapter = self  # type: ignore[attr-defined]
         self._server = HTTPServer((self.host, self.port), _RequestHandler)
         self._server.timeout = 0.5
+        if self.port == 0:
+            self.port = self._server.server_address[1]
         self._running = True
         self._server_thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._server_thread.start()

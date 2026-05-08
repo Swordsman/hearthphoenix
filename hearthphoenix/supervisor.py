@@ -332,10 +332,10 @@ class Supervisor(Contract):
         logger.info("Supervisor stopped")
 
     @classmethod
-    def wrap(
+    def wrap_worker(
         cls, script_path: str | Path, **kwargs: Any
     ) -> tuple[Supervisor, CapabilityReport]:
-        """Auto-configure a Supervisor based on detected capabilities."""
+        """Auto-configure a Supervisor for a worker script (existing behavior)."""
         script_path = Path(script_path).expanduser().resolve()
         report = CapabilityScanner().scan_script(script_path)
 
@@ -364,6 +364,57 @@ class Supervisor(Contract):
         )
         supervisor._capability_report = report
         return supervisor, report
+
+    @classmethod
+    def wrap(
+        cls, script_path: str | Path, **kwargs: Any
+    ) -> tuple[Supervisor, CapabilityReport]:
+        """Auto-configure a Supervisor based on detected capabilities.
+
+        .. deprecated::
+            Use :meth:`wrap_worker` instead. This method will be removed in a
+            future release.
+        """
+        import warnings
+
+        warnings.warn(
+            "Supervisor.wrap() is deprecated; use Supervisor.wrap_worker() instead",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return cls.wrap_worker(script_path, **kwargs)
+
+    @classmethod
+    def wrap_daemon(
+        cls,
+        daemon_cmd: list[str],
+        *,
+        backend: Any,
+        frontends: list[Any],
+        **kwargs: Any,
+    ) -> tuple[Any, CapabilityReport]:
+        """Auto-configure a DaemonWrapper for an external daemon.
+
+        Returns:
+            A tuple of (DaemonWrapper, CapabilityReport).
+        """
+        from .wrappers import DaemonWrapper
+        from .capabilities import Capability, CapabilityReport, GuaranteeLevel
+
+        report = CapabilityReport(
+            detected=[Capability.SOFT_RESTART],
+            missing=[Capability.STATE_TRANSFER, Capability.GRACEFUL_SHUTDOWN],
+            guarantee_level=GuaranteeLevel.BRUTE_FORCE,
+            risks=["Daemon mode uses external process; hotswap is limited."],
+        )
+
+        wrapper = DaemonWrapper(
+            daemon_cmd=daemon_cmd,
+            backend=backend,
+            frontends=frontends,
+            **kwargs,
+        )
+        return wrapper, report
 
     def status(self) -> dict[str, Any]:
         """Return supervisor status."""
