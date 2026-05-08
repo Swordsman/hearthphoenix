@@ -99,6 +99,137 @@ if __name__ == "__main__":
 | `PipeTransport` | stdin/stdout JSON lines | No filesystem, direct pipe |
 | `CliTransport` | Command + exit code | One-shot or polling workers |
 
+## Interface Translation & Wrapping Layer
+
+HearthPhoenix can wrap external daemons (processes you do not control) and expose them through multiple frontend interfaces simultaneously. A dedicated `TranslationEngine` converts messages between each frontend's wire format and the daemon's native backend protocol.
+
+```
+                    ┌──────────────────────────────────┐
+ HTTP caller ──────→│ :8080/health    ──┐              │
+                    │                    │              │
+ Socket caller ────→│ /tmp/hp.sock     ──┤              │
+                    │                    ├──→ anobios   │
+  CLI caller ──────→│ hearthphoenix     │   (socket)   │
+                    │   health           │              │
+ Pipe caller ──────→│ stdin JSON lines ──┘              │
+                    │                                  │
+                    │  FileHealthMonitor               │
+                    │  (reads /tmp/anobios.heartbeat)  │
+                    └──────────────────────────────────┘
+```
+
+### Quick Start — Daemon Wrapper
+
+```python
+from hearthphoenix import Supervisor
+from hearthphoenix.wrappers.adapters import SocketAdapter, HttpAdapter
+
+wrapper, report = Supervisor.wrap_daemon(
+    ["./anobios"],
+    backend=SocketAdapter("backend", socket_path="/tmp/anobios.sock", direction="backend"),
+    frontends=[
+        HttpAdapter("http", port=8080, direction="frontend"),
+        SocketAdapter("socket", socket_path="/tmp/hp.sock", direction="frontend"),
+    ],
+)
+
+wrapper.start()
+wrapper.status()   # daemon PID, health, frontend states
+wrapper.toggle_frontend("http", enabled=False)
+wrapper.stop()
+```
+
+### Adapters
+
+| Adapter | Direction | Wire Format | Passthrough |
+|---------|-----------|-------------|-------------|
+| `SocketAdapter` | frontend / backend / bidirectional | JSON lines over Unix socket (TCP fallback) | Yes |
+| `HttpAdapter` | frontend / backend / bidirectional | HTTP/1.1 REST, JSON body | Yes |
+| `CliAdapter` | frontend / backend / bidirectional | Subprocess invocation, stdin/stdout JSON | Yes |
+| `PipeAdapter` | frontend / backend / bidirectional | stdin/stdout JSON lines | Yes |
+
+All adapters implement `InterfaceAdapter` and support:
+
+- `start()` / `stop()` — bind/listen or connect/disconnect
+- `send(message, timeout=30.0) -> Message` — request/response with canonical `Message` type
+- `health_check(timeout) -> HealthResult`
+- `supports_passthrough` — skip structural translation when frontend and backend share the same protocol
+
+### `DaemonWrapper`
+
+Top-level orchestrator that owns the daemon lifecycle, `InterfaceRegistry`, `TranslationEngine`, and optional `FileHealthMonitor`.
+
+**Constructor:**
+
+```python
+DaemonWrapper(
+    daemon_cmd: list[str],
+    backend: InterfaceAdapter,
+    frontends: list[InterfaceAdapter],
+    lifecycle: WorkerLifecycle | None = None,
+    health_check: Callable[[], HealthResult] | None = None,
+    file_monitor: FileHealthMonitor | None = None,
+)
+```
+
+**Methods:**
+
+- `start()` — spawn daemon, start backend adapter, start all enabled frontends
+- `stop()` — stop frontends, backend, and kill daemon gracefully
+- `status()` — report daemon PID, state, frontend statuses, backend health, file monitor health
+- `toggle_frontend(name, enabled)` — enable or disable a frontend at runtime
+
+### `TranslationEngine`
+
+Routes messages from any frontend adapter to the backend adapter. Automatically detects passthrough compatibility (same protocol type + `supports_passthrough=True`) to skip unnecessary structural transformation.
+
+- Enforces a 1 MB message-size limit
+- Returns error `Message` on backend timeout (never raises)
+- Propagates backend errors to the frontend with metadata
+
+### `FileHealthMonitor`
+
+Non-adapter component that polls a heartbeat file written by the daemon.
+
+```python
+from hearthphoenix.wrappers import FileHealthMonitor
+
+monitor = FileHealthMonitor("/tmp/anobios.heartbeat", stale_timeout=30.0)
+result = monitor.health_check()   # HEALTHY | DEGRADED | UNHEALTHY
+status = monitor.read_status()    # parsed JSON dict or None
+```
+
+Results appear in `DaemonWrapper.status()["file_monitor"]` but do **not** affect the wrapper state machine (backend health is canonical).
+
+### Health Aggregation Policy
+
+When multiple adapters are present, health is aggregated as follows:
+
+1. **Backend health is canonical.** It drives the `DaemonWrapper` state machine (`running`, `degraded`, `unrecoverable`).
+2. **Frontend health is advisory.** Reported in `status()["frontends"]` but does not affect state.
+3. **FileHealthMonitor is advisory.** Reported in `status()["file_monitor"]` but does not affect state.
+4. **Custom health callable overrides backend health.** If provided to `DaemonWrapper`, it is used for state-machine decisions.
+
+### Queue Overflow Policy
+
+Each frontend adapter has a bounded queue (default 100 messages). When full:
+
+1. The oldest message is dropped (FIFO eviction).
+2. The new message is enqueued.
+3. An error `Message` is returned to the caller:
+   ```python
+   Message(action="error", payload={"reason": "queue_overflow", "dropped": 1})
+   ```
+
+### Entry Points
+
+`Supervisor.wrap()` is deprecated and replaced by two explicit classmethods:
+
+- `Supervisor.wrap_worker(script_path, **kwargs)` — existing worker wrapping behavior
+- `Supervisor.wrap_daemon(daemon_cmd, backend=..., frontends=[...], **kwargs)` — daemon wrapping mode
+
+Both return a `(instance, CapabilityReport)` tuple.
+
 ## Update Flow
 
 1. **Validate** new source (syntax check)
@@ -358,6 +489,14 @@ Or use the WorkerApp SDK which installs a graceful shutdown handler automaticall
 ```bash
 python -m pytest
 ```
+
+The test suite includes:
+
+- **Unit tests** for core components (`test_supervisor.py`, `test_health.py`, `test_lifecycle.py`, etc.)
+- **Transport tests** (`tests/test_transports/`)
+- **Wrapper tests** (`tests/test_wrappers_*.py`, `tests/test_translation_engine.py`, `tests/test_interface_registry.py`, `tests/test_health_monitor.py`, `tests/test_daemon_wrapper.py`)
+- **Adapter tests** (`tests/test_wrappers_adapters/`)
+- **Integration tests** (`tests/integration/`) including spike and full daemon-wrapper integration tests
 
 ## License
 
