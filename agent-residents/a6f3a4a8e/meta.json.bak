@@ -1,0 +1,16 @@
+{
+  "agent_id": "a6f3a4a8e",
+  "subagent_type": "explore",
+  "status": "running_background",
+  "description": "Explore hearthphoenix project",
+  "created_at": 1778402388.2478712,
+  "updated_at": 1778404662.8063405,
+  "last_task_id": null,
+  "launch_spec": {
+    "agent_id": "a6f3a4a8e",
+    "subagent_type": "explore",
+    "model_override": "deepseek-v4-pro",
+    "effective_model": "deepseek-v4-pro",
+    "created_at": 1778402388.2478712
+  }
+}

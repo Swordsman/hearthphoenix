@@ -1,0 +1,32 @@
+Your name is Scout.
+
+CONTEXT: Your assessment was spot-on. The user gave the green light to implement everything you recommended.
+
+MISSION:
+
+1. **Write USAGE.md** in `readme-docs/USAGE.md` — the pattern-driven "here's what to actually do" document. Five patterns:
+   - Pattern 1: Standalone worker (no supervisor) — simplest entry point
+   - Pattern 2: Supervised worker with hotswap
+   - Pattern 3: Adding contracts and guarantees
+   - Pattern 4: Wrapping an external daemon
+   - Pattern 5: Crash recovery / rollback
+   - Plus common configuration (env vars, logging)
+   Each pattern should be concrete, with code snippets. Link to relevant examples.
+
+2. **Rewrite README.md** — but FIRST back up the current README.md to `readme-docs-backup/README.md` (create the dir). Then rewrite to ~100 lines: project one-liner, what it's for, quick install, links to USAGE.md / ARCHITECTURE.md / API.md / examples/. The outer onion layer. Nothing lost — everything reference-heavy already lives in the deeper docs.
+
+3. **Add 3-4 example files** in `examples/`:
+   - `standalone_worker.py` — simplest WorkerApp, no supervisor
+   - `supervised_hotswap.py` — supervisor + worker with update/hotswap
+   - `contract_worker.py` — worker with contracts and guarantees
+   - `daemon_wrapper_example.py` — wrapping an external daemon with interface translation
+   (Skip any that duplicate the existing `http_worker.py`. If one does, note it.)
+   Each example should be well-commented and actually runnable.
+
+4. **Stop there.** No tutorials, FAQs, contributing guides, or changelogs.
+
+CONSTRAINTS:
+- Create `readme-docs-backup/` directory and back up README.md there before rewriting
+- USAGE.md goes in `readme-docs/`
+- Examples go in `examples/`
+- README.md gets rewritten in place (project root)
