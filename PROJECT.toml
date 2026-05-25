@@ -1,0 +1,8 @@
+# PROJECT.toml — project manifest
+# See ~/code-combo-home/CLAUDE.md for field documentation and status label definitions.
+
+name = "hearthphoenix"
+description = "Supervisor/worker harness with pluggable transports, transactional hotswap, and daemon wrapping"
+status = "active"
+long_description = """Supervisor/worker harness that updates a running Python process without downtime — if the new version fails its health check, the supervisor rolls back to the last-known-good snapshot automatically. Supports five pluggable transports (REST, Unix socket, file heartbeat, pipe, CLI) and optional contracts for GUARANTEED vs BEST_EFFORT operations. Also wraps external daemons you can't modify, exposing them through multiple interfaces simultaneously with protocol translation."""
+tags = ["python", "process-supervisor", "hotswap", "transports", "contracts", "daemon-wrapper", "rest", "socket", "pipe", "cli", "harness", "daemons"]
