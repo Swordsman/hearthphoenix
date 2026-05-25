@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from typing import Any, Callable
 
 from ..health import CrashLoopDetector, HealthResult, HealthStatus
@@ -45,7 +47,7 @@ class DaemonWrapper:
         self._proc: Any = None
         self._started = False
         self._state = "cold"
-        self._lock = __import__("threading").Lock()
+        self._lock = threading.Lock()
 
         # Build InterfaceRegistry, TranslationEngine
         self.registry = InterfaceRegistry(backend=backend)
@@ -67,7 +69,7 @@ class DaemonWrapper:
         )
         self._cooldown_seconds = cooldown_seconds
         self._monitor_thread: Any = None
-        self._stop_event = __import__("threading").Event()
+        self._stop_event = threading.Event()
 
     @property
     def state(self) -> str:
@@ -102,7 +104,7 @@ class DaemonWrapper:
 
         # Start monitor thread if we have lifecycle management
         if self.lifecycle:
-            self._monitor_thread = __import__("threading").Thread(
+            self._monitor_thread = threading.Thread(
                 target=self._monitor_loop, daemon=True
             )
             self._monitor_thread.start()
@@ -252,7 +254,6 @@ class DaemonWrapper:
                 in_loop = self._crash_detector.record_crash()
                 if in_loop:
                     logger.critical("Crash loop detected — entering cooldown")
-                    import time
                     time.sleep(self._cooldown_seconds)
 
                 self._crash_detector.record_restart()

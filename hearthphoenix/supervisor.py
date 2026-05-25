@@ -399,13 +399,21 @@ class Supervisor(Contract):
             A tuple of (DaemonWrapper, CapabilityReport).
         """
         from .wrappers import DaemonWrapper
-        from .capabilities import Capability, CapabilityReport, GuaranteeLevel
 
+        # An external daemon is not a Python script we can scan, so no
+        # capabilities are detected and the guarantee level is the floor.
         report = CapabilityReport(
-            detected=[Capability.SOFT_RESTART],
-            missing=[Capability.STATE_TRANSFER, Capability.GRACEFUL_SHUTDOWN],
+            detected=set(),
+            missing=set(Capability),
             guarantee_level=GuaranteeLevel.BRUTE_FORCE,
-            risks=["Daemon mode uses external process; hotswap is limited."],
+            risks=[
+                "Daemon mode wraps an external process; capabilities are not "
+                "scanned. Hotswap and graceful shutdown are best-effort."
+            ],
+            recommendations=[
+                "Provide a custom health_check or FileHealthMonitor for liveness.",
+                "Ensure the daemon handles SIGTERM for graceful shutdown.",
+            ],
         )
 
         wrapper = DaemonWrapper(

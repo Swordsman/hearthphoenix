@@ -115,19 +115,48 @@ class TestTranslationEngine:
         assert resp.action == "error"
         assert resp.payload["reason"] == "boom"
 
-    def test_invalid_translation_returns_error(self):
+    def test_unregistered_pair_forwards_canonical_message(self):
+        # Structural protocol translation is proposed-but-unimplemented. Until a
+        # transform is registered for a (src, backend) pair, the canonical
+        # Message is forwarded unchanged — not treated as an error.
         class UnknownAdapter(FakeAdapter):
             pass
 
         backend = UnknownAdapter("backend", "other")
         frontend = UnknownAdapter("frontend", "other")
-        # Disable passthrough so translation is attempted
+        # Disable passthrough so the translated path (not passthrough) is taken.
         frontend.supports_passthrough = False
         engine = TranslationEngine(backend=backend, frontends={"fe": frontend})
-        msg = Message(action="ping", payload={})
+        msg = Message(action="ping", payload={"x": 1})
         resp = engine.route(frontend, msg)
-        assert resp.action == "error"
-        assert "translation_error" in resp.payload["reason"]
+        # FakeAdapter.send echoes; identity translation means the request reaches
+        # the backend unchanged.
+        assert resp.action == "ping"
+        assert resp.payload == {"x": 1}
+
+    def test_registered_transform_is_applied(self):
+        # When a structural transform IS registered for the (src, backend) pair,
+        # route() applies it before forwarding to the backend. Adapter type is
+        # derived from the class name, so these names map to "http"/"socket".
+        class HttpFrontend(FakeAdapter):
+            pass
+
+        class SocketBackend(FakeAdapter):
+            pass
+
+        backend = SocketBackend("backend", "socket")
+        frontend = HttpFrontend("frontend", "http")
+        translator = MessageTranslator()
+        translator.register_transform(
+            "http", "socket",
+            lambda m: Message(action="mapped", payload=m.payload),
+        )
+        engine = TranslationEngine(
+            backend=backend, frontends={"fe": frontend}, translator=translator
+        )
+        resp = engine.route(frontend, Message(action="ping", payload={"x": 1}))
+        assert resp.action == "mapped"
+        assert resp.payload == {"x": 1}
 
     def test_estimate_message_size(self):
         m = Message(action="a", payload={"b": "c"})

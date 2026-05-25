@@ -30,6 +30,9 @@ class MessageTranslator:
     def __init__(self) -> None:
         self._to_message_registry: dict[str, Any] = {}
         self._from_message_registry: dict[str, Any] = {}
+        # Structural Message->Message transforms keyed by (src_type, backend_type).
+        # Empty until protocol translation is implemented; see translate().
+        self._transforms: dict[tuple[str, str], Any] = {}
 
     def register(
         self,
@@ -55,6 +58,28 @@ class MessageTranslator:
         if converter is None:
             raise ValueError(f"No converter registered for adapter type: {adapter_type}")
         return converter(message)
+
+    def register_transform(
+        self, src_type: str, backend_type: str, transform: Any
+    ) -> None:
+        """Register a structural Message->Message transform for a protocol pair."""
+        self._transforms[(src_type, backend_type)] = transform
+
+    def translate(
+        self, message: Message, src_type: str, backend_type: str
+    ) -> Message:
+        """Structurally translate a canonical Message for the backend protocol.
+
+        Returns the message unchanged unless a transform has been registered
+        for the (src_type, backend_type) pair. Protocol translation is a
+        proposed-but-unimplemented feature; this is its extension point. The
+        {action, payload} envelope is currently identical across protocols, so
+        identity forwarding is correct until real transforms are registered.
+        """
+        transform = self._transforms.get((src_type, backend_type))
+        if transform is None:
+            return message
+        return transform(message)
 
 
 def _detect_adapter_type(adapter: Any) -> str:
@@ -224,40 +249,25 @@ class TranslationEngine:
     def _translated_route(
         self, source: Any, message: Message, src_type: str, backend_type: str
     ) -> Message:
-        """Full translation path: transform, forward, reverse-transform."""
+        """Forward the request to the backend, applying structural translation.
+
+        Structural protocol translation (e.g. mapping an HTTP method+path to a
+        backend ``action`` field) is a proposed feature that is not yet
+        implemented — this method is its seam. Until a real Message->Message
+        transform is registered for the (src_type, backend_type) pair, the
+        canonical Message is forwarded unchanged: the {action, payload}
+        envelope is currently identical on every protocol, and each adapter
+        serializes the Message to its own wire format inside ``send()``.
+
+        Note: do NOT reintroduce a from_message()->to_message() wire round-trip
+        here. The adapters already self-serialize, and chaining one adapter's
+        wire output into another's deserializer crashes on mismatched pairs
+        (bytes vs str vs dict).
+        """
         logger.debug("Translated route: %s (%s) -> %s (%s)",
                      source.name, src_type, self._backend.name, backend_type)
-        try:
-            # Transform the message from frontend wire format to backend wire format
-            # via the canonical Message type
-            backend_msg = self._translator.from_message(src_type, message)
-            backend_request = self._translator.to_message(backend_type, backend_msg)
-        except (ValueError, json.JSONDecodeError) as exc:
-            return Message(
-                action="error",
-                payload={"reason": f"translation_error: {exc}"},
-                metadata={"source": "translation_engine", "error_code": "TRANSLATION_ERROR"},
-            )
-
-        # Forward to backend
-        raw_response = self._backend.send(backend_request, timeout=30.0)
-
-        # If the backend returned an error, propagate it
-        if raw_response.action == "error":
-            return raw_response
-
-        # Transform response back to frontend format
-        try:
-            response_raw = self._translator.from_message(backend_type, raw_response)
-            response_msg = self._translator.to_message(src_type, response_raw)
-        except (ValueError, json.JSONDecodeError) as exc:
-            return Message(
-                action="error",
-                payload={"reason": f"response_translation_error: {exc}"},
-                metadata={"source": "translation_engine", "error_code": "TRANSLATION_ERROR"},
-            )
-
-        return response_msg
+        translated = self._translator.translate(message, src_type, backend_type)
+        return self._backend.send(translated, timeout=30.0)
 
 
 def _build_default_translator() -> MessageTranslator:
