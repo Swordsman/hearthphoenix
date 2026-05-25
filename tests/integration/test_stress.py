@@ -28,16 +28,24 @@ def _make_worker(path: Path, heartbeat: Path, version: str) -> None:
         def _on_term(s, f):
             sys.exit(0)
 
-        signal.signal(signal.SIGTERM, _on_term)
+        def _run():
+            signal.signal(signal.SIGTERM, _on_term)
+            hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
+            while True:
+                try:
+                    with open(hb_path, "w") as f:
+                        json.dump({{"status": "ok", "version": {version!r}}}, f)
+                except OSError:
+                    pass
+                time.sleep(0.02)
 
-        hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
-        while True:
-            try:
-                with open(hb_path, "w") as f:
-                    json.dump({{"status": "ok", "version": {version!r}}}, f)
-            except OSError:
-                pass
-            time.sleep(0.02)
+        # Guard the run loop: contract verification imports this file under a
+        # non-__main__ module name to introspect it. Without this guard the
+        # import would execute the infinite loop and the probe subprocess would
+        # block until its timeout — turning each update() into a multi-second
+        # stall. Real WorkerContract workers must guard their entrypoint too.
+        if __name__ == "__main__":
+            _run()
     """)
     path.write_text(script, encoding="utf-8")
 

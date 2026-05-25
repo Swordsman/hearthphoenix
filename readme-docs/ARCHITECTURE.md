@@ -341,8 +341,8 @@ The registry is the adapter directory. It:
 
 - **Registers** all adapters (backend + frontends) by name.
 - **Tracks** enabled/disabled state per adapter.
-- **Provides** `list_enabled()` for the TranslationEngine to know which frontends are active.
-- **Supports** `toggle_frontend(name, enabled)` at runtime — frontends can be turned on/off without restarting the daemon.
+- **Provides** `list_frontends()` (name → enabled flag) and the `frontends` mapping for the TranslationEngine.
+- **Supports** `enable(name)` / `disable(name)` at runtime (via `DaemonWrapper.toggle_frontend`) — frontends can be turned on/off without restarting the daemon.
 
 ### TranslationEngine
 
@@ -359,13 +359,14 @@ Frontend C ──→      │
                     └── Error propagation: backend errors → frontend with metadata
 ```
 
-The `route(frontend_name, message, timeout)` method:
-1. Looks up the frontend adapter by name.
-2. Checks passthrough compatibility (same protocol type + `supports_passthrough`).
-3. If passthrough: forwards message directly.
-4. If not: translates structural format before forwarding.
-5. Sends to backend via `backend.send(message, timeout)`.
-6. Returns the response `Message` to the caller.
+The `route(source, message)` method (takes the source adapter, not a name):
+1. Rejects messages larger than `MAX_MESSAGE_SIZE` (1 MB) with an `action="error"` Message.
+2. Derives source/backend protocol type from each adapter's class name.
+3. Checks passthrough compatibility (same protocol type + `supports_passthrough`).
+4. If passthrough: forwards the canonical Message directly to the backend.
+5. If not: applies any registered structural transform (identity until one is registered), then forwards.
+6. Sends to backend via `backend.send(message, timeout=30.0)`.
+7. Returns the response `Message` to the caller.
 
 ### InterfaceAdapter (ABC)
 
@@ -403,12 +404,15 @@ class InterfaceAdapter:
 ### Message Type
 
 ```python
-Message:
-    action: str          # what operation to perform
+@dataclass(frozen=True)
+class Message:
+    action: str          # what operation to perform ("error" signals a failure)
     payload: dict        # operation-specific data
-    error: str | None    # error message if something went wrong
     metadata: dict       # routing info, timestamps, correlation IDs
+    version: int = 1     # message schema version
 ```
+
+There is no `error` field — failures use `action == "error"` with details in `payload`.
 
 ### FileHealthMonitor
 
@@ -486,7 +490,7 @@ With passthrough (same protocol on both sides), the TranslationEngine step is sk
 ### DaemonWrapper / Adapters
 
 - **Each frontend adapter** that listens for connections (HttpAdapter, SocketAdapter) runs its accept loop in a **daemon thread**.
-- **TranslationEngine** is called from adapter threads. Its `route()` method is thread-safe — it pulls from a thread-safe queue per frontend.
+- **TranslationEngine** is called from adapter threads. `route()` is synchronous — the adapter handler forwards to the backend and returns the response on the same thread. It does **not** pull from a per-frontend queue (the `BoundedQueue` exists but is not wired into this synchronous path).
 - **Backend adapter** maintains a persistent connection to the daemon. Send/receive is synchronous per call.
 
 ### CrashLoopDetector

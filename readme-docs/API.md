@@ -653,11 +653,12 @@ The capability scanner analyzes worker source code via AST to detect what the wo
 
 ```python
 class Capability(enum.Enum):
-    SIGTERM_HANDLER = "sigterm_handler"        # Handles SIGTERM or SIGINT
+    SIGTERM_HANDLER = "sigterm"                # Handles SIGTERM or SIGINT
     HEALTH_CHECK = "health_check"              # Defines health/status function or /health route
     STATE_SERIALIZATION = "state_serialization" # Defines serialize/deserialize or checkpoint/restore
     WORKER_APP = "worker_app"                  # Subclasses WorkerApp
     KNOWN_TRANSPORT = "known_transport"        # Imports hearthphoenix.transports or references env var
+    CONTRACT_DECLARED = "contract_declared"    # Declares a WorkerContract with @contract operations
 ```
 
 #### `CapabilityScanner`
@@ -674,6 +675,7 @@ Detection rules:
 - `STATE_SERIALIZATION`: Script defines `serialize_state`/`deserialize_state` or `checkpoint`/`restore`.
 - `WORKER_APP`: Script subclasses `WorkerApp` from `hearthphoenix.worker`.
 - `KNOWN_TRANSPORT`: Script references `HEARTPHOENIX_TRANSPORT` or imports from `hearthphoenix.transports`.
+- `CONTRACT_DECLARED`: Script declares a `WorkerContract` subclass with `@contract`-decorated operations.
 
 #### `CapabilityReport`
 
@@ -939,30 +941,41 @@ Same states as `Supervisor` (`stopped`, `running`, `degraded`, `unrecoverable`) 
 Directory of all adapters in a `DaemonWrapper`. Tracks names, types, and enabled/disabled state.
 
 ```python
-InterfaceRegistry()
+InterfaceRegistry(backend: InterfaceAdapter)
 ```
+
+The backend adapter is required at construction. Frontends are added afterward via `register()`.
 
 #### Methods
 
-**`register(adapter: InterfaceAdapter) -> None`**
+**`register(adapter: InterfaceAdapter, queue_size: int = 100) -> None`**
 
-Registers an adapter by name. Raises `ValueError` if an adapter with the same name is already registered.
+Registers a frontend adapter by its `name` and allocates a `BoundedQueue(queue_size)` for it.
 
 **`unregister(name: str) -> None`**
 
-Removes an adapter. Raises `KeyError` if not found.
+Removes a frontend adapter and its queue. Raises `KeyError` if not found.
 
-**`get(name: str) -> InterfaceAdapter`**
+**`enable(name: str) -> None` / `disable(name: str) -> None`**
 
-Returns the adapter with the given name. Raises `KeyError` if not found.
+Toggle a frontend on/off at runtime. Raises `KeyError` if the name is unknown.
 
-**`list_enabled() -> list[InterfaceAdapter]`**
+**`list_frontends() -> dict[str, bool]`**
 
-Returns all adapters where `enabled=True`. Used by `TranslationEngine` to know which frontends to route from.
+Returns a mapping of frontend name → enabled flag.
 
-**`list_all() -> list[InterfaceAdapter]`**
+**`start_all() -> None` / `stop_all() -> None`**
 
-Returns all registered adapters regardless of enabled state.
+Start the backend and all enabled frontends / stop all frontends and the backend.
+
+**`get_queue(name: str) -> BoundedQueue | None`**
+
+Returns the frontend's bounded queue (see *Bounded Queue* below).
+
+#### Properties
+
+**`backend -> InterfaceAdapter`** — the backend adapter.
+**`frontends -> dict[str, InterfaceAdapter]`** — name → frontend adapter map.
 
 ---
 
@@ -1079,36 +1092,32 @@ Routes messages between frontend adapters and the backend adapter. Handles passt
 ```python
 TranslationEngine(
     backend: InterfaceAdapter,
-    frontends: list[InterfaceAdapter],
-    message_size_limit: int = 1_048_576,  # 1 MB
+    frontends: dict[str, InterfaceAdapter],
+    translator: MessageTranslator | None = None,
 )
 ```
 
 | Parameter | Description |
 |-----------|-------------|
 | `backend` | The backend adapter that connects to the daemon. |
-| `frontends` | List of frontend adapters that expose interfaces to callers. |
-| `message_size_limit` | Maximum message size in bytes (default 1 MB). Messages exceeding this are rejected. |
+| `frontends` | Mapping of frontend name → frontend adapter that exposes interfaces to callers. |
+| `translator` | Optional `MessageTranslator`. Defaults to one pre-registered with the 4 built-in adapter wire formats. |
+
+The maximum message size is the module-level constant `MAX_MESSAGE_SIZE` (1 MB); it is not a constructor parameter.
 
 #### Methods
 
-**`route(frontend_name: str, message: Message, timeout: float = 30.0) -> Message`**
+**`route(source: InterfaceAdapter, message: Message) -> Message`**
 
 Routes a message from a frontend to the backend and returns the response.
 
-1. Looks up the frontend adapter by name (must be in the `frontends` list).
-2. Checks passthrough compatibility: if `frontend.__class__ == backend.__class__` and both have `supports_passthrough=True`, skips structural translation.
-3. If not passthrough: translates the message structure before forwarding.
-4. Sends to backend via `backend.send(message, timeout)`.
-5. If backend times out: returns an error `Message` (never raises).
-6. If backend returns an error: propagates with metadata.
-7. Returns the response `Message` to the frontend.
+1. Rejects the message with an `action="error"` `Message` if its serialized size exceeds `MAX_MESSAGE_SIZE`.
+2. Derives the source and backend protocol types from each adapter's class name (`_detect_adapter_type`: substring match on `socket`/`http`/`cli`/`pipe`).
+3. Passthrough: if the source and backend protocol types match **and** the source has `supports_passthrough=True`, forwards the canonical `Message` directly to the backend (no structural transform).
+4. Otherwise takes the translated path: applies any registered `Message → Message` transform for the `(src_type, backend_type)` pair, then forwards. Structural translation is currently identity (proposed-but-unimplemented — see `MessageTranslator.translate`).
+5. Sends to backend via `backend.send(message, timeout=30.0)`.
 
-**Gotcha:** The passthrough check is based on class type equality, not duck typing. A custom adapter that wraps `SocketAdapter` will not be detected as passthrough-compatible.
-
-**`health_check() -> dict`**
-
-Returns health status of the translation engine and all adapters.
+**Gotcha:** The protocol type is derived from the adapter's **class name**, not a `_protocol` attribute or class identity. A custom adapter whose class name contains none of the known substrings gets a type equal to its lowercased class name.
 
 ---
 
@@ -1120,11 +1129,19 @@ Handles structural translation between different adapter protocols. Used interna
 MessageTranslator()
 ```
 
-**`translate(message: Message, source_adapter: InterfaceAdapter, target_adapter: InterfaceAdapter) -> Message`**
+**`translate(message: Message, src_type: str, backend_type: str) -> Message`**
 
-Converts a `Message` from the source adapter's wire format to the target adapter's wire format.
+Applies a registered `Message → Message` structural transform for the `(src_type, backend_type)` protocol pair (protocol types are short strings like `"socket"`/`"http"`). Returns the message **unchanged** unless a transform has been registered — structural protocol translation is a proposed-but-unimplemented feature, and this method is its extension point.
 
-**Gotcha:** If the protocols are structurally incompatible (e.g., the source includes fields the target doesn't support), the translator does a best-effort conversion. Non-translatable fields may be dropped or stored in `metadata`.
+**`register_transform(src_type: str, backend_type: str, transform) -> None`**
+
+Registers a `Message → Message` callable for a protocol pair, consumed by `translate()`.
+
+**`to_message(adapter_type: str, raw_data) -> Message` / `from_message(adapter_type: str, message: Message) -> Any`**
+
+Convert between a canonical `Message` and an adapter type's wire format, using converters registered via `register()`. The default translator (`_build_default_translator`) pre-registers `socket`/`http`/`cli`/`pipe`.
+
+**Note:** These conversion functions are *not* invoked by `TranslationEngine.route()` — each adapter self-serializes inside its own `send()`. They are scaffolding for the structural-translation feature.
 
 ---
 
@@ -1133,14 +1150,17 @@ Converts a `Message` from the source adapter's wire format to the target adapter
 Canonical message type for the interface translation layer.
 
 ```python
-Message:
+@dataclass(frozen=True)
+class Message:
     action: str            # Operation to perform (e.g., "health", "status", "query")
-    payload: dict          # Operation-specific data
-    error: str | None      # Error message if something went wrong
-    metadata: dict         # Routing info, timestamps, correlation IDs
+    payload: dict          # Operation-specific data (default: {})
+    metadata: dict         # Routing info, timestamps, correlation IDs (default: {})
+    version: int = 1       # Message schema version
 ```
 
 Used as the common currency between adapters. All adapters convert their native wire format to/from `Message`.
+
+**There is no `error` field.** Errors are signaled by convention with `action == "error"` and a `payload` describing the failure — e.g. `Message(action="error", payload={"reason": "message_too_large"})`. The `Message` is frozen (immutable).
 
 ---
 
@@ -1204,6 +1224,8 @@ When the queue is full and a new message arrives:
    ```
 
 This ensures backpressure propagates to callers rather than silently queuing indefinitely.
+
+**Status:** The `BoundedQueue` is allocated per frontend (`InterfaceRegistry.register(queue_size=100)`) and exposed via `get_queue()` / `enqueue_request()`, but it is **not currently exercised by the live request path** — `TranslationEngine.route()` is synchronous (the adapter handler returns a response on the same thread), so it forwards directly to the backend without enqueuing. The drop-oldest overflow policy described here applies if/when an async/streaming request path is added. See `design/adaptive-translation-contracts-design.md` §4.
 
 ---
 
