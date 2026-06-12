@@ -1,0 +1,19 @@
+{
+  "hash": "adc95bdccc604ab4bfc5726f01c80f0d4e941a17ec2622de311d090421796afc",
+  "algorithm": "sha256(relpath + sha256(content) per file, sorted by relpath)",
+  "pack": "design-docs.mimepack.txt",
+  "file_count": 4,
+  "order": "mtime-oldest-first",
+  "generated": "2026-06-12T17:57:15+00:00",
+  "excludes": [
+    "*.mimepack",
+    "*.mimepack.txt",
+    "*.mimepack.md",
+    "*.mimepack.txt.hash",
+    "*.mimepack.md.hash",
+    "*.mimepack.hash",
+    "llms.txt",
+    "*Zone.Identifier",
+    "*.log"
+  ]
+}
