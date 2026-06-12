@@ -1,0 +1,45 @@
+{
+  "format": "mimepack-freshen/1",
+  "manifest_sha256": "e1aabc3bf150a5bc63d999eaf60a1be8d4df3820c8a8e24e90d193e576b08799",
+  "sort": "age",
+  "generated_at": "2026-06-12T07:20:27+00:00",
+  "pack": "design-docs.mimepack.txt",
+  "file_count": 5,
+  "files": [
+    {
+      "path": "interface-translation-design.md",
+      "sha256": "ef8775a87d60cdb4a2216f71a8b7e11c15965247ec453d158e2b1bda447bfd90",
+      "last_write_ts": 1778254107,
+      "commits": 1,
+      "tracked": true
+    },
+    {
+      "path": "interface-translation-taskdag.md",
+      "sha256": "09878afe5caa81364487e4181c6fbb60be5729e2c3e40b9379a7c9156685aeeb",
+      "last_write_ts": 1778254107,
+      "commits": 1,
+      "tracked": true
+    },
+    {
+      "path": "adaptive-translation-contracts-design.md",
+      "sha256": "89d1f03f18aed17f8ac609ddfdf51aafd5422d340ab5947a4253da56b095c5b3",
+      "last_write_ts": 1779734521,
+      "commits": 1,
+      "tracked": true
+    },
+    {
+      "path": "mcp-transport-and-herd-manager.md",
+      "sha256": "f4965006e607c07fbb2994118000dc641c80484cd973428aebb897ade13c9cc1",
+      "last_write_ts": 1780936704,
+      "commits": 1,
+      "tracked": true
+    },
+    {
+      "path": "DESIGN.md",
+      "sha256": "2283c122b1d06958ed11c6c0e438bd903d47024ecbcc2ff8cc27ee3544257977",
+      "last_write_ts": 1781248820,
+      "commits": 0,
+      "tracked": false
+    }
+  ]
+}

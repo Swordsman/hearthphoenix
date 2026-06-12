@@ -1,0 +1,2624 @@
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mimepack-dc1"
+X-Mimepack-FileCount: 5
+X-Mimepack-Generator: mimepack/0.1.0
+X-Mimepack-Version: 0.1.0
+
+--mimepack-dc1
+Content-Disposition: attachment; filename="interface-translation-design.md"
+Content-Type: text/markdown; charset=utf-8
+
+# Interface Translation & Wrapping Layer — Design Document
+
+**Status:** Draft v2 — revised after review, ready for re-assessment
+**Project:** HearthPhoenix
+**Feature:** Interface translation/wrapping for external daemons
+**Date:** 2025-07-16
+**Revision:** 2
+
+---
+
+## 1. Feature Overview & Motivation
+
+### 1.1 Problem Statement
+
+HearthPhoenix currently manages a single worker subprocess through a single
+pluggable Transport.  The supervisor ↔ worker channel is one-to-one and both
+sides must agree on the transport protocol at startup.
+
+This is insufficient when wrapping an **external daemon** (e.g., anobios) that:
+
+* Speaks exactly one native protocol (e.g., Unix domain socket with a custom
+  JSON protocol).
+* Needs to be accessible to external callers using *different* protocols
+  (HTTP for debugging, CLI for scripting, pipes for another supervisor, etc.).
+* Should not be modified — HearthPhoenix must adapt to the daemon, not the
+  other way around.
+
+### 1.2 Solution
+
+Add an **Interface Translation Layer** — a new `hearthphoenix.wrappers`
+subpackage that:
+
+1. **Wraps** an external daemon (spawned and lifecycle-managed by HearthPhoenix).
+2. **Exposes multiple frontend interfaces** simultaneously (HTTP, socket, CLI,
+   pipe).
+3. **Translates** between each frontend interface and the daemon's single native
+   backend interface.
+4. **Supports passthrough** when frontend and backend use the same protocol
+   (no structural transformation overhead).
+5. **Toggles** individual frontend interfaces on/off at runtime.
+6. **Monitors daemon health** via a dedicated file heartbeat monitor (separate
+   from the request/response adapter stack).
+
+### 1.3 Use Case Example
+
+Anobios speaks a custom JSON protocol over a Unix domain socket. With the
+translation layer:
+
+```
+                    ┌──────────────────────────────────┐
+ HTTP caller ──────→│ :8080/health    ──┐              │
+                    │                    │              │
+ Socket caller ────→│ /tmp/hp.sock     ──┤              │
+                    │                    ├──→ anobios   │
+  CLI caller ──────→│ hearthphoenix     │   (socket)   │
+                    │   health           │              │
+ Pipe caller ──────→│ stdin JSON lines ──┘              │
+                    │                                  │
+                    │  FileHealthMonitor               │
+                    │  (reads /tmp/anobios.heartbeat)  │
+                    └──────────────────────────────────┘
+```
+
+All four external callers use different protocols, but HearthPhoenix translates
+every request into anobios's native socket protocol and translates responses
+back. A separate file monitor observes the daemon's heartbeat file for health
+reporting.
+
+---
+
+## 2. Architecture
+
+### 2.1 High-Level Structure
+
+```
+hearthphoenix/
+├── wrappers/                    # NEW subpackage
+│   ├── __init__.py
+│   ├── daemon_wrapper.py        # DaemonWrapper — owns lifecycle + translation
+│   ├── interface_registry.py    # InterfaceRegistry — manages frontend/backend adapters
+│   ├── translation_engine.py    # TranslationEngine — routes & translates messages
+│   ├── health_monitor.py        # FileHealthMonitor — polls daemon heartbeat file
+│   ├── adapters/                # Interface adapters (reuse Transport pattern)
+│   │   ├── __init__.py
+│   │   ├── base.py              # InterfaceAdapter ABC (extends Transport concepts)
+│   │   ├── http_adapter.py      # HTTP frontend/backend adapter
+│   │   ├── socket_adapter.py    # Unix/TCP socket adapter
+│   │   ├── cli_adapter.py       # CLI adapter (subprocess-per-request)
+│   │   └── pipe_adapter.py      # stdin/stdout JSON lines adapter
+│   └── protocol.py              # Message protocol types and schemas
+```
+
+**Changes from v1:**
+* `file_adapter.py` removed from adapters/. Replaced by `health_monitor.py`.
+* CLI adapter semantics clarified (see §3.1).
+
+### 2.2 Key Components
+
+#### DaemonWrapper
+
+The top-level orchestrator. It:
+
+* Spawns the wrapped daemon using `WorkerLifecycle` (reused from existing code).
+* Creates an `InterfaceRegistry` with the daemon's native backend adapter.
+* Registers zero or more frontend adapters.
+* Manages the translation pipeline.
+* Optionally owns a `FileHealthMonitor` for heartbeat-file-based health.
+* Exposes `start()`, `stop()`, `status()`, `toggle_frontend()` — mirrors
+  Supervisor API. **Hot-swap `reconfigure()` is deferred to v2** (see §7).
+
+```python
+class DaemonWrapper:
+    """Wraps an external daemon with multi-interface translation."""
+
+    def __init__(
+        self,
+        daemon_cmd: list[str],
+        backend: InterfaceAdapter,          # how the daemon natively speaks
+        frontends: list[InterfaceAdapter],  # what external callers can use
+        lifecycle: WorkerLifecycle | None = None,
+        health_check: Callable[[], HealthResult] | None = None,
+        file_monitor: FileHealthMonitor | None = None,
+    ): ...
+
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
+    def status(self) -> dict[str, Any]: ...
+    def toggle_frontend(self, name: str, enabled: bool) -> None: ...
+    # reconfigure() deferred to v2 — see §7 Non-Goals
+```
+
+#### InterfaceAdapter (ABC)
+
+Extends the Transport concept for bidirectional, multi-protocol use:
+
+```python
+class InterfaceAdapter(ABC):
+    """A single protocol interface — can be frontend, backend, or both."""
+
+    name: str                          # unique identifier e.g. "http-8080"
+
+    @abstractmethod
+    def configure(self) -> dict[str, str]: ...
+        """Env vars for the daemon process (backend) or bind params (frontend)."""
+
+    @abstractmethod
+    def start(self) -> None: ...
+        """Bind/listen (frontend) or connect (backend)."""
+
+    @abstractmethod
+    def stop(self) -> None: ...
+        """Unbind/disconnect."""
+
+    @abstractmethod
+    def send(self, message: Message, timeout: float = 30.0) -> Message: ...
+        """Send a message and return the response. Blocking call.
+
+        Args:
+            message: The canonical Message to send.
+            timeout: Maximum seconds to wait for a response. Exceeding this
+                raises a TimeoutError wrapped in an error Message by the
+                TranslationEngine (adapters may raise directly; the engine
+                is responsible for normalizing to an error Message).
+        """
+
+    @abstractmethod
+    def health_check(self, timeout: float) -> HealthResult: ...
+
+    @abstractmethod
+    def is_connected(self) -> bool: ...
+
+    @property
+    @abstractmethod
+    def direction(self) -> InterfaceDirection: ...
+        """FRONTEND, BACKEND, or BIDIRECTIONAL."""
+
+    @property
+    def supports_passthrough(self) -> bool:
+        """True if this adapter can operate without structural transformation."""
+        return False
+```
+
+**Changes from v1:**
+* `send()` now requires a `timeout: float = 30.0` parameter.
+* `supports_passthrough` docstring updated: "structural transformation" instead
+  of "translation" to clarify that serialization/deserialization still occurs.
+
+#### TranslationEngine
+
+Routes messages between frontends and the backend, applying protocol translation.
+The engine is the **single layer** where the 1MB message-size limit is enforced.
+
+```python
+class TranslationEngine:
+    """Routes messages from frontend adapters to the backend adapter."""
+
+    def __init__(
+        self,
+        backend: InterfaceAdapter,
+        frontends: dict[str, InterfaceAdapter],
+        translator: MessageTranslator | None = None,
+    ): ...
+
+    def route(self, source: InterfaceAdapter, message: Message) -> Message: ...
+        """Translate (if needed), forward to backend, translate response back.
+
+        Message-size enforcement (1MB default) happens here before forwarding
+        to the backend. Oversized messages receive an error Message response
+        without reaching the backend.
+        """
+
+    def _passthrough_route(
+        self, source: InterfaceAdapter, message: Message
+    ) -> Message: ...
+        """Fast path: skip structural transformation when protocols match.
+
+        Passthrough still crosses the Message boundary (the adapter
+        serializes/deserializes to/from Message), but the MessageTranslator
+        structural mapping step is skipped. This avoids N×M complexity while
+        still eliminating transform overhead for same-protocol pairs.
+        """
+```
+
+**Changes from v1:**
+* Removed the public `passthrough()` method; passthrough is now an internal
+  fast-path within `route()`, activated when `source` and `backend` share the
+  same protocol type AND the adapter reports `supports_passthrough=True`.
+* Added explicit 1MB message-size enforcement in `route()`.
+* Clarified that passthrough does NOT bypass serialization — it skips only
+  the `MessageTranslator` structural-transform step.
+
+#### InterfaceRegistry
+
+Owns all adapters and the translation engine; provides the toggle mechanism:
+
+```python
+class InterfaceRegistry:
+    """Manages all frontend/backend adapters and their enabled/disabled state."""
+
+    def __init__(self, backend: InterfaceAdapter): ...
+
+    def register(self, adapter: InterfaceAdapter) -> None: ...
+    def unregister(self, name: str) -> None: ...
+    def enable(self, name: str) -> None: ...
+    def disable(self, name: str) -> None: ...
+    def list_frontends(self) -> dict[str, bool]: ...  # name → enabled
+```
+
+#### FileHealthMonitor
+
+A **non-adapter** component that polls a heartbeat file written by the daemon.
+It is NOT part of the request/response adapter stack and does NOT implement
+`InterfaceAdapter`.
+
+```python
+class FileHealthMonitor:
+    """Polls a heartbeat file written by the wrapped daemon."""
+
+    def __init__(self, path: str, stale_timeout: float = 30.0): ...
+
+    def health_check(self) -> HealthResult: ...
+        """Return HEALTHY if file exists and mtime is within stale_timeout.
+        Return DEGRADED if file exists but stale. Return UNHEALTHY if missing.
+        """
+
+    def read_status(self) -> dict[str, Any] | None: ...
+        """Read and parse the heartbeat file contents (JSON)."""
+```
+
+**Rationale for removal from adapters:** A heartbeat file is a one-way,
+polling-based observability mechanism. It cannot carry requests, so it cannot
+participate in the frontend→backend→response data flow. Treating it as an
+adapter created an incoherent "frontend that doesn't accept requests" concept.
+
+### 2.3 Integration with Existing HearthPhoenix
+
+The wrapping layer **reuses** (does not replace):
+
+| Existing Module | Reused For |
+|-----------------|------------|
+| `WorkerLifecycle` | Spawning, killing, health-checking the wrapped daemon |
+| `HealthCheck` / `HealthResult` | Health status across all adapters and monitor |
+| `SnapshotManager` | Versioned backup of daemon binaries/configs |
+| `CrashLoopDetector` | Crash detection on the wrapped daemon |
+| `Transport` | Adapters extend the Transport contract concepts |
+| `logging_config` | Structured logging for the wrapper |
+
+The wrapping layer **sits beside** the supervisor, not inside it.
+Separate entry points are provided (see §5.3).
+
+### 2.4 Data Flow Diagram
+
+```
+┌──────────────────────────────────────────────────────────┐
+│                    DaemonWrapper                          │
+│                                                          │
+│  ┌──────────┐   ┌──────────┐   ┌──────────┐              │
+│  │ HTTP     │   │ Socket   │   │ CLI      │  FRONTENDS   │
+│  │ Adapter  │   │ Adapter  │   │ Adapter  │  (listening) │
+│  └────┬─────┘   └────┬─────┘   └────┬─────┘              │
+│       │              │              │                    │
+│       └──────────────┼──────────────┘                    │
+│                      │                                   │
+│              ┌───────▼────────┐                          │
+│              │ Translation    │                          │
+│              │ Engine         │                          │
+│              └───────┬────────┘                          │
+│                      │                                   │
+│              ┌───────▼────────┐                          │
+│              │ Socket         │  BACKEND                 │
+│              │ Adapter        │  (connected to daemon)   │
+│              └───────┬────────┘                          │
+│                      │                                   │
+│  ┌───────────────────┼──────────────────────────────┐   │
+│  │ FileHealthMonitor │ (reads heartbeat file)       │   │
+│  └───────────────────┘                              │   │
+└──────────────────────┼──────────────────────────────┼───┘
+                       │                              │
+               ┌───────▼────────┐          ┌─────────▼──────┐
+               │ Wrapped Daemon │          │ heartbeat.json │
+               │ (e.g. anobios) │          │ (daemon writes)│
+               └────────────────┘          └────────────────┘
+```
+
+---
+
+## 3. Supported Interfaces & Translation Matrix
+
+### 3.1 Interface Types
+
+| Interface | Protocol | Direction | Frontend Semantics | Backend Semantics |
+|-----------|----------|-----------|-------------------|-------------------|
+| **Socket** | Unix domain / TCP, JSON lines | BIDIRECTIONAL | Listen + accept connections | Connect to daemon socket |
+| **HTTP** | HTTP/1.1 REST, JSON body | BIDIRECTIONAL | `ThreadingHTTPServer` on localhost | `urllib.request` to daemon endpoint |
+| **CLI** | Subprocess invocation, exit code + stdout | BIDIRECTIONAL | **One-shot:** argv→action, stdin→payload, stdout→response | **One-shot:** spawn daemon cmd per request |
+| **Pipe** | stdin/stdout JSON lines | BIDIRECTIONAL | Read stdin / write stdout | Connect to daemon stdin/stdout |
+
+**CLI adapter clarification:**
+* As **BACKEND**: Each `send()` spawns the daemon command as a subprocess,
+  passes the Message as JSON via stdin or serialized args, and captures stdout
+  as the response. This is a "CGI-like" model — stateless, one subprocess per
+  request.
+* As **FRONTEND**: The DaemonWrapper itself is invoked as a CLI subprocess by
+  an external caller. argv[1] maps to `Message.action`, stdin maps to
+  `Message.payload`, and stdout carries the serialized response. This is
+  **stateless/one-shot** — there is no long-lived listener. A disabled CLI
+  frontend raises `SystemExit(1)` with an error message.
+
+### 3.2 Translation Matrix
+
+Every frontend → backend combination is supported.
+
+| Frontend ↓ / Backend → | Socket | HTTP | CLI | Pipe |
+|------------------------|--------|------|-----|------|
+| **Socket** | ⚡ passthrough | translate | translate | translate |
+| **HTTP** | translate | ⚡ passthrough | translate | translate |
+| **CLI** | translate | translate | ⚡ passthrough | translate |
+| **Pipe** | translate | translate | translate | ⚡ passthrough |
+
+### 3.3 Translation Semantics
+
+When a frontend and backend use different protocols, the `TranslationEngine`:
+
+1. **Deserializes** the incoming request from the frontend's wire format into
+   a canonical `Message` object.
+2. **Transforms** the `Message` to match the backend's expected request format
+   (structural mapping, not just serialization — e.g., HTTP method + path →
+   socket `action` field).
+3. **Serializes** the transformed message into the backend's wire format.
+4. **Sends** via the backend adapter, awaits response (with timeout).
+5. **Reverses** steps 1-3 for the response.
+
+The `Message` type is a simple dataclass:
+
+```python
+@dataclass
+class Message:
+    action: str                          # "health", "shutdown", "invoke", etc.
+    payload: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, str] = field(default_factory=dict)
+    version: int = 1                     # protocol version for future evolution
+    # metadata includes: source interface name, correlation ID, timestamp
+```
+
+**Changes from v1:**
+* Added `version: int = 1` field for forward compatibility.
+* Removed File from the matrix (no longer an adapter).
+
+### 3.4 Passthrough Optimisation
+
+When frontend and backend share the same protocol type (e.g., both are Socket
+adapters), the translation layer detects this and enters **passthrough mode**:
+
+* The `MessageTranslator` **structural-transform step is skipped**.
+* The adapter still serializes/deserializes to/from `Message` — there is no
+  "raw bytes" path that bypasses the type boundary.
+* Response follows the same fast path in reverse.
+* Toggleable per-interface via the adapter's `supports_passthrough` property.
+
+**Why not raw bytes?** The `send(message: Message, timeout: float) -> Message`
+ABC has no raw-bytes path. Adding one would complicate every adapter
+implementation for marginal gain. Passthrough as "skip structural transform"
+is honest, simpler, and still eliminates the expensive mapping logic.
+
+---
+
+## 4. Toggle/Passthrough Mechanism
+
+### 4.1 Interface Toggle
+
+Each frontend adapter has an `enabled` flag. When disabled:
+
+* The adapter does not bind/listen (releases the port/socket).
+* Incoming connection attempts get connection-refused (or equivalent).
+* The adapter still exists in the registry and can be re-enabled at runtime.
+* For the **CLI frontend** (stateless), a disabled frontend raises an error
+  response instead of invoking the backend.
+
+```python
+wrapper.toggle_frontend("http-8080", enabled=False)  # stop listening on :8080
+wrapper.toggle_frontend("http-8080", enabled=True)   # re-bind and listen
+```
+
+### 4.2 Passthrough Toggle
+
+Per-adapter passthrough flag:
+
+```python
+# Disable structural transform for socket frontend
+wrapper.registry.get("socket-main").supports_passthrough = True
+
+# Re-enable structural transform
+wrapper.registry.get("socket-main").supports_passthrough = False
+```
+
+Passthrough is only effective when the frontend and backend share the same
+protocol type. Setting `supports_passthrough=True` on a mismatched protocol
+pair is a no-op with a warning log.
+
+### 4.3 Runtime Toggle Only (Reconfigure Deferred)
+
+v1 supports **toggle** (enable/disable) at runtime. **Hot-swapping adapters
+without restarting the daemon (`reconfigure()`) is deferred to v2** (see §7).
+
+In v1, changing adapters requires:
+1. `stop()` the DaemonWrapper.
+2. Construct a new DaemonWrapper with the desired adapters.
+3. `start()` again.
+
+This matches the existing Supervisor update model and avoids the drain/drop
+complexity of in-flight request handling during adapter swaps.
+
+---
+
+## 5. Backward Compatibility
+
+### 5.1 Existing Supervisor API Unchanged
+
+* `Supervisor`, `WorkerLifecycle`, `SnapshotManager`, and all Transport
+  implementations remain untouched.
+* The `wrappers` subpackage is purely additive.
+* Existing users who only need single-transport supervisor ↔ worker remain
+  on the exact same code path with zero changes.
+
+### 5.2 Transport → Adapter Compatibility
+
+Interface adapters implement a superset of the Transport interface. Every
+existing Transport could be wrapped in an adapter shim if needed. The reverse
+is not required — existing code that expects a `Transport` will not receive an
+`InterfaceAdapter`.
+
+### 5.3 Separate Entry Points
+
+`Supervisor.wrap()` is **deprecated** (preserved for backward compatibility
+with a deprecation warning) and replaced by two explicit entry points:
+
+```python
+# Worker mode — existing behavior, unchanged return type
+supervisor, report = Supervisor.wrap_worker("./worker.py")
+
+# Daemon-wrapping mode — separate classmethod, separate return type
+wrapper, report = Supervisor.wrap_daemon(
+    "./anobios",
+    backend=SocketAdapter(socket_path="/tmp/anobios.sock"),
+    frontends=[HttpAdapter(port=8080), CliAdapter()],
+)
+```
+
+**Changes from v1:**
+* Removed `mode="daemon"` parameter from `Supervisor.wrap()`.
+* Added `Supervisor.wrap_worker()` as the explicit worker path.
+* Added `Supervisor.wrap_daemon()` as the explicit daemon path.
+* `Supervisor.wrap()` is kept with a `DeprecationWarning` redirecting to
+  `wrap_worker()`.
+
+### 5.4 Environment Variables
+
+No existing environment variables are renamed or removed. New variables are
+namespaced under `HEARTPHOENIX_WRAPPER_*` to avoid collisions.
+
+---
+
+## 6. Security, Health, and Backpressure
+
+### 6.1 Surface Area
+
+Multiple frontend interfaces increase the attack surface. Mitigations:
+
+* **Bind to localhost by default.** HTTP and socket adapters bind to
+  `127.0.0.1` only. Remote binding requires explicit opt-in via constructor
+  parameters and a warning is logged.
+* **Toggle off unused interfaces.** Frontends are disabled by default; the
+  user must explicitly enable each one.
+* **No authentication layer (deferred).** The initial implementation does not
+  include auth. This is a known limitation documented in the adapter interface.
+  A future `AuthMiddleware` adapter could wrap any frontend.
+
+### 6.2 Message Validation
+
+* All incoming messages are validated against a schema before translation.
+  Malformed messages are rejected with an error response (not forwarded to the
+  daemon).
+* Message size limits prevent memory exhaustion (default: 1MB per message,
+  enforced in `TranslationEngine.route()`).
+* Timeouts on all backend calls prevent hanging adapters from blocking all
+  frontends (default: 30s, overridable per `send()` call).
+
+### 6.3 Process Isolation
+
+* The wrapped daemon runs as a child process with the same isolation guarantees
+  as existing workers (separate process, can be SIGKILL'd).
+* Frontend adapters run in threads within the DaemonWrapper process. A
+  thread-per-adapter model with bounded queues prevents any one frontend from
+  starving others.
+
+### 6.4 Health Aggregation Policy
+
+With multiple adapters, health is aggregated according to the following policy:
+
+1. **Backend health is canonical.** The backend adapter's `health_check()`
+   result determines the DaemonWrapper's overall state (running, degraded,
+   unrecoverable).
+2. **Frontend adapter health is advisory.** Each frontend's `health_check()`
+   is reported in `status()["frontends"]` but does NOT affect the state
+   machine. A frontend can be unhealthy (e.g., failed to bind) while the
+   DaemonWrapper remains `running` if the backend is healthy.
+3. **FileHealthMonitor contributes to health reporting.** Its result appears
+   in `status()["file_monitor"]` but does NOT affect the state machine.
+4. **Custom `health_check` callable (if provided) overrides backend health.**
+   If the user supplies a custom health check to `DaemonWrapper`, it is used
+   in place of the backend adapter's health check for state-machine decisions.
+
+### 6.5 Queue Overflow Policy
+
+Each frontend adapter maintains a bounded queue for incoming requests.
+When a queue is full:
+
+1. **Drop the oldest queued message** (FIFO eviction).
+2. **Enqueue the new message** (the one that caused overflow).
+3. **Return an error Message** to the caller (or client connection) with:
+   ```python
+   Message(
+       action="error",
+       payload={"reason": "queue_overflow", "dropped": 1},
+       metadata={"source": "daemon_wrapper", "error_code": "QUEUE_OVERFLOW"},
+   )
+   ```
+
+Default queue size: 100 messages per frontend. Configurable per adapter.
+
+### 6.6 Audit Logging
+
+* All message routing (frontend → backend → response) is logged at DEBUG level
+  in structured JSON format.
+* Connection attempts, disconnections, and toggle events are logged at INFO
+  level.
+* Queue overflow events are logged at WARNING level.
+
+---
+
+## 7. Non-Goals (Out of Scope for Initial Implementation)
+
+* **Authentication / authorization** on frontend interfaces.
+* **TLS/encryption** on HTTP or socket adapters.
+* **WebSocket** support (bidirectional streaming frontend).
+* **gRPC** adapter.
+* **Load balancing** across multiple daemon instances.
+* **Message queue / async** backend (only synchronous request/response in v1).
+* **`reconfigure()` hot-swap** — defer adapter hot-swapping without daemon
+  restart to v2. v1 requires stop/start for adapter changes.
+* **Grandparent meta-supervisor** for hot-swapping the DaemonWrapper itself
+  (this is the same "deferred" decision as in NOTES/open_questions_resolved.md).
+
+---
+
+## 8. Files to Create/Modify
+
+### New Files
+
+| File | Purpose |
+|------|---------|
+| `hearthphoenix/wrappers/__init__.py` | Public API exports |
+| `hearthphoenix/wrappers/daemon_wrapper.py` | `DaemonWrapper` orchestrator |
+| `hearthphoenix/wrappers/interface_registry.py` | `InterfaceRegistry` + toggle logic |
+| `hearthphoenix/wrappers/translation_engine.py` | `TranslationEngine` + `MessageTranslator` |
+| `hearthphoenix/wrappers/health_monitor.py` | `FileHealthMonitor` — polls daemon heartbeat |
+| `hearthphoenix/wrappers/protocol.py` | `Message` dataclass, `InterfaceDirection` enum |
+| `hearthphoenix/wrappers/adapters/__init__.py` | Adapter exports |
+| `hearthphoenix/wrappers/adapters/base.py` | `InterfaceAdapter` ABC |
+| `hearthphoenix/wrappers/adapters/http_adapter.py` | HTTP frontend/backend adapter |
+| `hearthphoenix/wrappers/adapters/socket_adapter.py` | Socket frontend/backend adapter |
+| `hearthphoenix/wrappers/adapters/cli_adapter.py` | CLI adapter (subprocess-per-request) |
+| `hearthphoenix/wrappers/adapters/pipe_adapter.py` | Pipe frontend/backend adapter |
+
+### Modified Files
+
+| File | Change |
+|------|--------|
+| `hearthphoenix/__init__.py` | Export `DaemonWrapper`, `InterfaceAdapter`, `FileHealthMonitor`, etc. |
+| `hearthphoenix/supervisor.py` | Add `wrap_worker()` and `wrap_daemon()`; deprecate `wrap()` |
+
+### Test Files
+
+| File | Purpose |
+|------|---------|
+| `tests/test_wrappers_protocol.py` | Unit tests for Message and InterfaceDirection |
+| `tests/test_translation_engine.py` | Unit tests for routing, passthrough, error handling |
+| `tests/test_interface_registry.py` | Unit tests for toggle/enable/disable |
+| `tests/test_health_monitor.py` | Unit tests for FileHealthMonitor |
+| `tests/test_daemon_wrapper.py` | Unit tests for DaemonWrapper orchestration |
+| `tests/test_wrappers_adapters/` | Per-adapter unit tests (pattern from `tests/test_transports/`) |
+| `tests/integration/test_daemon_wrapper_integration.py` | End-to-end with real daemon |
+
+---
+
+## 9. Design Decisions Summary
+
+| Decision | Rationale |
+|----------|-----------|
+| New `wrappers` subpackage, not inside `transports` | Transports are supervisor↔worker; adapters are a distinct concept with different semantics (bidirectional, multi-instance, toggleable) |
+| Reuse `WorkerLifecycle` for daemon management | Same spawn/kill/health-check logic; don't duplicate |
+| `InterfaceAdapter` extends Transport concepts | Familiar API, but Transport is single-direction "configure for child" while adapters are bidirectional "bind + connect" |
+| Thread-per-adapter model | Simple, sufficient for the expected concurrency (dozens of frontends, not thousands) |
+| Passthrough = "skip structural transform", not "raw bytes" | Honest fit with the `send(Message) -> Message` ABC; avoids complicating every adapter with a raw-bytes path |
+| Canonical `Message` type for translation | Avoids N×M adapter-to-adapter translation code; each adapter only needs to convert to/from `Message` |
+| `send(timeout=30.0)` on ABC | Prevents hung backends from blocking all frontend threads |
+| File heartbeat as `FileHealthMonitor`, not adapter | Heartbeat file is one-way observability, not a request channel; separating it removes conceptual incoherence |
+| CLI as subprocess-per-request | Stateless model matches how CLI tools are actually invoked; avoids the "long-lived listener" fiction |
+| Health aggregation: backend canonical, frontends advisory | Prevents a flaky frontend from falsely degrading the entire wrapper |
+| Queue overflow = drop oldest, return error | Bounded memory, predictable behavior, caller gets explicit feedback |
+| `reconfigure()` hot-swap deferred to v2 | Complex drain/drop semantics with no concrete v1 use case; stop/start is sufficient |
+| Separate `wrap_worker()` / `wrap_daemon()` entry points | No union return types; static typing is unambiguous |
+| `Message.version = 1` | Cheap forward-compatibility insurance |
+
+--mimepack-dc1
+Content-Disposition: attachment; filename="interface-translation-taskdag.md"
+Content-Type: text/markdown; charset=utf-8
+
+{
+  "epic": {
+    "id": "hearthphoenix-interface-translation",
+    "title": "HearthPhoenix — Interface Translation & Wrapping Layer",
+    "description": "Add a wrappers subpackage that wraps external daemons and exposes multiple frontend interfaces (HTTP, socket, CLI, pipe) with translation to/from the daemon's native backend protocol. Includes toggleable interfaces, passthrough optimisation, FileHealthMonitor, and explicit health aggregation / queue overflow policies.",
+    "phases": [
+      {
+        "id": "phase-1-spike",
+        "name": "Phase 1 — Spike",
+        "description": "Build protocol core, two representative adapters (Socket + HTTP), and a spike of the TranslationEngine. Run an integration test with a real daemon to validate the architecture before building the remaining adapters.",
+        "goal": "Validate ABC design, passthrough semantics, and threading model before committing to all adapters."
+      },
+      {
+        "id": "phase-2-complete",
+        "name": "Phase 2 — Complete",
+        "description": "Build remaining adapters (CLI, Pipe), FileHealthMonitor, InterfaceRegistry, DaemonWrapper, supervisor integration, and full test suite.",
+        "goal": "Ship the complete wrappers subpackage with full test coverage."
+      }
+    ]
+  },
+  "queues": [
+    {
+      "id": "protocol-core",
+      "name": "Protocol Core — Message types & adapter ABC",
+      "phase": "phase-1-spike",
+      "purpose": "Define the canonical Message dataclass (with version field), InterfaceDirection enum, and the InterfaceAdapter abstract base class with send(timeout) signature.",
+      "inputs": ["Existing Transport ABC (transports/base.py)"],
+      "outputs": ["Message dataclass", "InterfaceAdapter ABC", "InterfaceDirection enum"],
+      "success_criteria": [
+        "Message is a frozen dataclass with action, payload, metadata, and version fields",
+        "InterfaceAdapter ABC defines start/stop/send/health_check/is_connected/configure/direction",
+        "send() signature includes timeout: float = 30.0",
+        "InterfaceDirection enum has FRONTEND, BACKEND, BIDIRECTIONAL values"
+      ]
+    },
+    {
+      "id": "adapters-phase-1",
+      "name": "Interface Adapters — Phase 1 (Socket + HTTP)",
+      "phase": "phase-1-spike",
+      "purpose": "Build SocketAdapter and HttpAdapter as representative adapters to validate the ABC before building the rest.",
+      "inputs": ["InterfaceAdapter ABC", "Existing Transport implementations"],
+      "outputs": ["SocketAdapter", "HttpAdapter"],
+      "success_criteria": [
+        "SocketAdapter works as frontend (listen+accept) and backend (connect+send)",
+        "HttpAdapter uses ThreadingHTTPServer for frontend, urllib for backend",
+        "Both adapters implement send(timeout) correctly",
+        "Both adapters support passthrough flag"
+      ]
+    },
+    {
+      "id": "translation-spike",
+      "name": "Translation Engine — Spike",
+      "phase": "phase-1-spike",
+      "purpose": "Build TranslationEngine and MessageTranslator with Socket and HTTP support only. Validate passthrough semantics (skip structural transform, not raw bytes).",
+      "inputs": ["Message type", "SocketAdapter", "HttpAdapter"],
+      "outputs": ["TranslationEngine class (spike)", "MessageTranslator class (spike)"],
+      "success_criteria": [
+        "TranslationEngine.route() forwards Socket frontend → Socket backend via passthrough (no structural transform)",
+        "TranslationEngine.route() translates HTTP frontend → Socket backend",
+        "Message-size enforcement (1MB) rejects oversized messages with error Message",
+        "Backend timeout returns error Message (not exception)"
+      ]
+    },
+    {
+      "id": "integration-spike",
+      "name": "Integration — Spike with real daemon",
+      "phase": "phase-1-spike",
+      "purpose": "End-to-end integration test using a real echo daemon, Socket + HTTP frontends, and the spike TranslationEngine. Prove the architecture before Phase 2.",
+      "inputs": ["DaemonWrapper (minimal)", "SocketAdapter", "HttpAdapter", "TranslationEngine spike"],
+      "outputs": ["Integration test proving the spike"],
+      "success_criteria": [
+        "Real echo daemon wrapped with HTTP + Socket frontends",
+        "Messages flow correctly through both frontends",
+        "Passthrough mode (Socket→Socket) skips structural transform",
+        "toggle_frontend disables HTTP without affecting Socket",
+        "stop() cleans up all ports and processes"
+      ]
+    },
+    {
+      "id": "policies",
+      "name": "Policies — Health aggregation & queue overflow",
+      "phase": "phase-2-complete",
+      "purpose": "Document and implement the health aggregation policy and queue overflow policy before building the remaining components.",
+      "inputs": ["Design doc §6.4 and §6.5"],
+      "outputs": ["Health aggregation policy implementation", "Queue overflow policy implementation"],
+      "success_criteria": [
+        "Backend health is canonical for DaemonWrapper state machine",
+        "Frontend health is advisory (reported in status, does not affect state)",
+        "Queue overflow drops oldest message and returns error Message",
+        "Default queue size is 100 per frontend, configurable per adapter"
+      ]
+    },
+    {
+      "id": "adapters-phase-2",
+      "name": "Interface Adapters — Phase 2 (CLI + Pipe + FileHealthMonitor)",
+      "phase": "phase-2-complete",
+      "purpose": "Build remaining adapters and the file health monitor. CLI adapter uses subprocess-per-request semantics. Pipe adapter uses stdin/stdout JSON lines.",
+      "inputs": ["InterfaceAdapter ABC", "Validated Phase 1 adapter patterns"],
+      "outputs": ["CliAdapter", "PipeAdapter", "FileHealthMonitor"],
+      "success_criteria": [
+        "CliAdapter implements subprocess-per-request for backend and one-shot argv/stdin for frontend",
+        "PipeAdapter works as frontend (reads stdin/writes stdout) and backend (connects to daemon stdin/stdout)",
+        "FileHealthMonitor polls heartbeat file mtime and returns HealthResult",
+        "FileHealthMonitor is NOT an InterfaceAdapter"
+      ]
+    },
+    {
+      "id": "translation-engine",
+      "name": "Translation Engine — Final",
+      "phase": "phase-2-complete",
+      "purpose": "Extend the spike TranslationEngine to support all adapter types. Finalise MessageTranslator with all conversion functions.",
+      "inputs": ["TranslationEngine spike", "All concrete adapters", "FileHealthMonitor"],
+      "outputs": ["TranslationEngine class (final)", "MessageTranslator class (final)"],
+      "success_criteria": [
+        "TranslationEngine.route() supports all frontend→backend combinations from the matrix",
+        "Passthrough detected when frontend and backend share the same protocol type",
+        "Passthrough mode skips structural transform (still serializes/deserializes Message)",
+        "Backend timeouts return error Message",
+        "Backend errors propagated to frontend with error metadata"
+      ]
+    },
+    {
+      "id": "registry",
+      "name": "Interface Registry — Adapter lifecycle & toggle management",
+      "phase": "phase-2-complete",
+      "purpose": "Build the InterfaceRegistry that manages all adapters (register, unregister, enable, disable) and coordinates start/stop lifecycle.",
+      "inputs": ["InterfaceAdapter ABC", "TranslationEngine final", "Policies"],
+      "outputs": ["InterfaceRegistry class"],
+      "success_criteria": [
+        "register() adds an adapter to the registry",
+        "enable()/disable() toggle an adapter without removing it from the registry",
+        "Disabled adapters release their bound ports/sockets",
+        "Re-enabled adapters re-bind and resume listening",
+        "start_all()/stop_all() manages all enabled adapters",
+        "Queue overflow policy wired into frontend adapters"
+      ]
+    },
+    {
+      "id": "daemon-wrapper",
+      "name": "DaemonWrapper — Top-level orchestrator",
+      "phase": "phase-2-complete",
+      "purpose": "Build the DaemonWrapper class that owns the lifecycle, registry, and translation engine. Provides start/stop/status/toggle_frontend API. No reconfigure() hot-swap in v1.",
+      "inputs": ["InterfaceRegistry", "TranslationEngine final", "WorkerLifecycle", "CrashLoopDetector", "FileHealthMonitor"],
+      "outputs": ["DaemonWrapper class"],
+      "success_criteria": [
+        "start() spawns the daemon, starts backend adapter, starts all enabled frontends",
+        "stop() stops frontends, backend, and kills daemon gracefully",
+        "status() reports daemon PID, state, frontend statuses, backend health, file monitor health",
+        "toggle_frontend(name, enabled) enables/disables a frontend at runtime",
+        "Crash loop detection and recovery works for the wrapped daemon",
+        "Health aggregation policy applied (backend canonical, frontends advisory)"
+      ]
+    },
+    {
+      "id": "supervisor-integration",
+      "name": "Supervisor Integration — wrap_worker / wrap_daemon",
+      "phase": "phase-2-complete",
+      "purpose": "Add Supervisor.wrap_worker() and Supervisor.wrap_daemon() as separate entry points. Deprecate Supervisor.wrap(). Update hearthphoenix/__init__.py exports.",
+      "inputs": ["DaemonWrapper", "Supervisor class"],
+      "outputs": ["Updated supervisor.py", "Updated __init__.py"],
+      "success_criteria": [
+        "Supervisor.wrap_worker('./worker.py') returns (Supervisor, CapabilityReport) — existing behavior",
+        "Supervisor.wrap_daemon('./daemon', backend=..., frontends=[...]) returns (DaemonWrapper, CapabilityReport)",
+        "Supervisor.wrap() emits DeprecationWarning and delegates to wrap_worker()",
+        "hearthphoenix.__init__ exports DaemonWrapper, InterfaceAdapter, FileHealthMonitor, and key types",
+        "All existing tests pass without modification"
+      ]
+    },
+    {
+      "id": "testing",
+      "name": "Testing — Unit & integration tests for the wrapping layer",
+      "phase": "phase-2-complete",
+      "purpose": "Comprehensive tests: unit tests for each component, adapter tests, translation engine tests, integration tests with a real daemon process.",
+      "inputs": ["All implementation modules from other queues"],
+      "outputs": ["Unit tests", "Adapter tests", "Integration tests"],
+      "success_criteria": [
+        "Each adapter has unit tests (pattern from tests/test_transports/)",
+        "TranslationEngine tested with all frontend→backend combinations",
+        "InterfaceRegistry toggle/enable/disable tested",
+        "DaemonWrapper start/stop/status/toggle tested (no reconfigure tests in v1)",
+        "FileHealthMonitor tested: healthy, stale, missing file",
+        "Integration test: real echo daemon wrapped with HTTP+Socket+CLI frontends",
+        "Integration test: passthrough mode verified (skip structural transform)",
+        "Integration test: crash loop detection on wrapped daemon",
+        "Integration test: queue overflow returns error Message",
+        "All existing tests continue to pass (CI gate, not a discrete task)"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "(protocol-core).(message).(define-message)",
+      "queue_id": "protocol-core",
+      "phase": "phase-1-spike",
+      "subsystem": "message",
+      "component": "define-message",
+      "name": "Define Message dataclass & InterfaceDirection enum",
+      "description": "Create hearthphoenix/wrappers/protocol.py with the Message dataclass (action, payload, metadata, version fields) and InterfaceDirection enum (FRONTEND, BACKEND, BIDIRECTIONAL). Message is frozen (immutable).",
+      "inputs": ["Design doc section 3.3 (Message type)"],
+      "input_artifacts": [],
+      "outputs": ["Message dataclass", "InterfaceDirection enum", "protocol.py"],
+      "output_artifacts": ["hearthphoenix/wrappers/protocol.py"],
+      "dependencies": [],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 250,
+        "notes": "Simple dataclass + enum, no dependencies"
+      },
+      "acceptance_criteria": [
+        "Message is a frozen dataclass with action: str, payload: dict, metadata: dict, version: int = 1",
+        "InterfaceDirection has FRONTEND, BACKEND, BIDIRECTIONAL members",
+        "Module imports cleanly with no dependencies on other hearthphoenix modules"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Foundation for all adapters. Can run immediately."
+      }
+    },
+    {
+      "id": "(protocol-core).(adapter-abc).(define-adapter)",
+      "queue_id": "protocol-core",
+      "phase": "phase-1-spike",
+      "subsystem": "adapter-abc",
+      "component": "define-adapter",
+      "name": "Define InterfaceAdapter abstract base class",
+      "description": "Create hearthphoenix/wrappers/adapters/base.py with the InterfaceAdapter ABC. Extends concepts from Transport ABC. send() includes timeout parameter. supports_passthrough means 'skip structural transform', not 'raw bytes'.",
+      "inputs": ["Message type", "InterfaceDirection enum", "Existing Transport ABC for reference"],
+      "input_artifacts": ["hearthphoenix/wrappers/protocol.py", "hearthphoenix/transports/base.py"],
+      "outputs": ["InterfaceAdapter ABC"],
+      "output_artifacts": ["hearthphoenix/wrappers/adapters/base.py"],
+      "dependencies": ["(protocol-core).(message).(define-message)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 500,
+        "notes": "ABC with 7 abstract methods + properties. send(timeout) is the key addition."
+      },
+      "acceptance_criteria": [
+        "ABC defines: configure(), start(), stop(), send(message, timeout), health_check(), is_connected()",
+        "send() signature: send(self, message: Message, timeout: float = 30.0) -> Message",
+        "ABC has abstract property: direction",
+        "ABC has concrete property: supports_passthrough (default False)",
+        "ABC has concrete name property (set in __init__)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Depends on Message type for send() signature. Must be stable before any adapter is built."
+      }
+    },
+    {
+      "id": "(adapters-phase-1).(socket).(build-socket-adapter)",
+      "queue_id": "adapters-phase-1",
+      "phase": "phase-1-spike",
+      "subsystem": "socket",
+      "component": "build-socket-adapter",
+      "name": "Build Socket adapter",
+      "description": "Implement SocketAdapter in hearthphoenix/wrappers/adapters/socket_adapter.py. Supports Unix domain socket (Linux/macOS) and TCP fallback (Windows). Can operate as FRONTEND (listen + accept) or BACKEND (connect to daemon). Reuses patterns from existing SocketTransport.",
+      "inputs": ["InterfaceAdapter ABC", "Message type", "Existing SocketTransport for reference"],
+      "input_artifacts": ["hearthphoenix/wrappers/adapters/base.py", "hearthphoenix/transports/socket.py"],
+      "outputs": ["SocketAdapter class"],
+      "output_artifacts": ["hearthphoenix/wrappers/adapters/socket_adapter.py"],
+      "dependencies": ["(protocol-core).(adapter-abc).(define-adapter)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 1050,
+        "notes": "Phase 1 spike adapter. 50% overrun buffer for clean shutdown, accept-loop teardown, draining. Most complex adapter."
+      },
+      "acceptance_criteria": [
+        "Works as frontend (listens, accepts connections, reads JSON lines, responds)",
+        "Works as backend (connects to daemon, sends JSON lines, reads responses)",
+        "Unix domain socket on Linux/macOS, TCP on Windows",
+        "Thread-per-connection model for frontend mode",
+        "send() respects timeout parameter",
+        "Health check via {\"action\":\"health\"} message",
+        "Supports passthrough (skip structural transform) when both sides are socket"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Phase 1 spike — build this before committing to other adapters."
+      }
+    },
+    {
+      "id": "(adapters-phase-1).(http).(build-http-adapter)",
+      "queue_id": "adapters-phase-1",
+      "phase": "phase-1-spike",
+      "subsystem": "http",
+      "component": "build-http-adapter",
+      "name": "Build HTTP adapter",
+      "description": "Implement HttpAdapter in hearthphoenix/wrappers/adapters/http_adapter.py. Uses http.server.ThreadingHTTPServer (stdlib only). Frontend mode: binds a port and serves GET /health, POST /invoke. Backend mode: sends HTTP requests to daemon's health/invoke endpoints.",
+      "inputs": ["InterfaceAdapter ABC", "Message type", "Existing RestTransport for reference"],
+      "input_artifacts": ["hearthphoenix/wrappers/adapters/base.py", "hearthphoenix/transports/rest.py"],
+      "outputs": ["HttpAdapter class"],
+      "output_artifacts": ["hearthphoenix/wrappers/adapters/http_adapter.py"],
+      "dependencies": ["(protocol-core).(adapter-abc).(define-adapter)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 900,
+        "notes": "Phase 1 spike adapter. 50% overrun buffer. ThreadingHTTPServer in daemon thread; stdlib only."
+      },
+      "acceptance_criteria": [
+        "Frontend: binds to 127.0.0.1:<port>, serves GET /health and POST /invoke using ThreadingHTTPServer",
+        "Backend: sends GET /health and POST /invoke to daemon's HTTP endpoint",
+        "POST /invoke accepts JSON body and returns JSON response",
+        "send() respects timeout parameter",
+        "Health endpoint returns {\"status\": \"healthy\"} or delegates to daemon",
+        "Bind address configurable (default 127.0.0.1 for security)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Phase 1 spike — build alongside Socket adapter."
+      }
+    },
+    {
+      "id": "(translation-spike).(translator).(build-translator-spike)",
+      "queue_id": "translation-spike",
+      "phase": "phase-1-spike",
+      "subsystem": "translator",
+      "component": "build-translator-spike",
+      "name": "Build MessageTranslator spike — Socket + HTTP only",
+      "description": "Implement MessageTranslator that converts between canonical Message objects and Socket/HTTP wire formats. Each adapter registers its serialization/deserialization functions. Only Socket and HTTP conversions needed for the spike.",
+      "inputs": ["Message type", "SocketAdapter", "HttpAdapter"],
+      "input_artifacts": ["hearthphoenix/wrappers/protocol.py", "hearthphoenix/wrappers/adapters/socket_adapter.py", "hearthphoenix/wrappers/adapters/http_adapter.py"],
+      "outputs": ["MessageTranslator class (Socket + HTTP support)"],
+      "output_artifacts": ["hearthphoenix/wrappers/translation_engine.py"],
+      "dependencies": ["(adapters-phase-1).(socket).(build-socket-adapter)", "(adapters-phase-1).(http).(build-http-adapter)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 600,
+        "notes": "Registry pattern + conversion functions for 2 adapter types"
+      },
+      "acceptance_criteria": [
+        "to_message(adapter_type, raw_data) -> Message for Socket and HTTP",
+        "from_message(adapter_type, message) -> raw_data for Socket and HTTP",
+        "HTTP: maps GET /health -> Message(action='health'), POST /invoke body -> Message.payload",
+        "Socket: maps {\"action\":\"...\", ...} <-> Message",
+        "Unsupported conversion raises ValueError with clear message"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Spike — only 2 adapter types. Will be extended in Phase 2."
+      }
+    },
+    {
+      "id": "(translation-spike).(engine).(build-engine-spike)",
+      "queue_id": "translation-spike",
+      "phase": "phase-1-spike",
+      "subsystem": "engine",
+      "component": "build-engine-spike",
+      "name": "Build TranslationEngine spike — routing & passthrough",
+      "description": "Implement TranslationEngine that routes messages from frontend adapters to the backend adapter. Detects passthrough compatibility (skip structural transform, NOT raw bytes). Handles timeouts and error propagation. Enforces 1MB message size limit.",
+      "inputs": ["MessageTranslator spike", "InterfaceAdapter ABC"],
+      "input_artifacts": ["hearthphoenix/wrappers/translation_engine.py"],
+      "outputs": ["TranslationEngine class (spike)"],
+      "output_artifacts": ["hearthphoenix/wrappers/translation_engine.py (modified)"],
+      "dependencies": ["(translation-spike).(translator).(build-translator-spike)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 600,
+        "notes": "Routing logic + passthrough detection + error handling + message size enforcement"
+      },
+      "acceptance_criteria": [
+        "route(source_adapter, message) forwards to backend and returns response",
+        "Passthrough detected when source and backend share the same protocol type",
+        "Passthrough mode: skips structural transform (still serializes/deserializes Message)",
+        "Translation mode: message converted to canonical form, structurally transformed, then to backend wire format",
+        "Message > 1MB returns error Message without reaching backend",
+        "Backend timeouts return error Message (not exception)",
+        "Backend errors propagated to frontend with error metadata"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Spike — validates the passthrough semantics before building all adapters."
+      }
+    },
+    {
+      "id": "(integration-spike).(test-real-daemon-spike)",
+      "queue_id": "integration-spike",
+      "phase": "phase-1-spike",
+      "subsystem": "integration",
+      "component": "test-real-daemon-spike",
+      "name": "Integration spike with real echo daemon",
+      "description": "Write an end-to-end integration test that spawns a real daemon process (simple echo server), wraps it with a minimal DaemonWrapper using Socket + HTTP frontends, and verifies messages flow correctly. Validates the architecture before Phase 2.",
+      "inputs": ["SocketAdapter", "HttpAdapter", "TranslationEngine spike", "Minimal DaemonWrapper"],
+      "input_artifacts": ["hearthphoenix/wrappers/daemon_wrapper.py (minimal)", "tests/integration/conftest.py"],
+      "outputs": ["tests/integration/test_daemon_wrapper_spike.py"],
+      "output_artifacts": ["tests/integration/test_daemon_wrapper_spike.py"],
+      "dependencies": ["(translation-spike).(engine).(build-engine-spike)"],
+      "estimated_effort": {
+        "relative_size": "L",
+        "token_estimate": 1000,
+        "notes": "Real processes, real ports, real message flow. Architecture validation gate."
+      },
+      "acceptance_criteria": [
+        "Test: echo daemon wrapped with HTTP + Socket frontends",
+        "Test: health check via both frontends returns healthy",
+        "Test: message sent via HTTP frontend reaches daemon and response returns",
+        "Test: message sent via Socket frontend reaches daemon and response returns",
+        "Test: passthrough mode (Socket->Socket) skips structural transform",
+        "Test: toggle_frontend disables HTTP, HTTP calls fail, Socket still works",
+        "Test: stop cleans up all ports and processes",
+        "All integration tests clean up properly (use conftest fixture pattern)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Architecture validation gate. Must pass before Phase 2 begins."
+      }
+    },
+    {
+      "id": "(policies).(health-aggregation).(define-policy)",
+      "queue_id": "policies",
+      "phase": "phase-2-complete",
+      "subsystem": "health-aggregation",
+      "component": "define-policy",
+      "name": "Define and implement health aggregation policy",
+      "description": "Implement the health aggregation policy: backend health is canonical for DaemonWrapper state machine; frontend health is advisory (reported in status but does not affect state); FileHealthMonitor contributes to status but not state.",
+      "inputs": ["Design doc §6.4"],
+      "input_artifacts": [],
+      "outputs": ["Health aggregation policy implementation"],
+      "output_artifacts": [],
+      "dependencies": ["(integration-spike).(test-real-daemon-spike)"],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 300,
+        "notes": "Policy logic in DaemonWrapper.status() and state machine"
+      },
+      "acceptance_criteria": [
+        "DaemonWrapper.state determined by backend adapter health (or custom health_check if provided)",
+        "status()['frontends'] reports per-frontend health without affecting state",
+        "status()['file_monitor'] reports FileHealthMonitor health without affecting state"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Must be defined before DaemonWrapper final build."
+      }
+    },
+    {
+      "id": "(policies).(queue-overflow).(define-policy)",
+      "queue_id": "policies",
+      "phase": "phase-2-complete",
+      "subsystem": "queue-overflow",
+      "component": "define-policy",
+      "name": "Define and implement queue overflow policy",
+      "description": "Implement the queue overflow policy: bounded queues per frontend (default 100), drop oldest on overflow, return error Message to caller. Queue size configurable per adapter constructor.",
+      "inputs": ["Design doc §6.5"],
+      "input_artifacts": [],
+      "outputs": ["Queue overflow policy implementation"],
+      "output_artifacts": [],
+      "dependencies": ["(integration-spike).(test-real-daemon-spike)"],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 300,
+        "notes": "Queue implementation in frontend adapters"
+      },
+      "acceptance_criteria": [
+        "Default queue size is 100 messages per frontend",
+        "Queue overflow drops oldest message (FIFO eviction)",
+        "Error Message returned with action='error', payload={'reason': 'queue_overflow'}",
+        "Queue size configurable per adapter via constructor parameter"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Must be defined before remaining frontend adapters are built."
+      }
+    },
+    {
+      "id": "(adapters-phase-2).(cli).(build-cli-adapter)",
+      "queue_id": "adapters-phase-2",
+      "phase": "phase-2-complete",
+      "subsystem": "cli",
+      "component": "build-cli-adapter",
+      "name": "Build CLI adapter",
+      "description": "Implement CliAdapter in hearthphoenix/wrappers/adapters/cli_adapter.py. BACKEND: each send() spawns the daemon command as a subprocess, passes Message via stdin/args, captures stdout as response (CGI-like). FRONTEND: one-shot argv->action, stdin->payload, stdout->response. Stateless — no long-lived listener.",
+      "inputs": ["InterfaceAdapter ABC", "Message type", "Existing CliTransport for reference"],
+      "input_artifacts": ["hearthphoenix/wrappers/adapters/base.py", "hearthphoenix/transports/cli.py"],
+      "outputs": ["CliAdapter class"],
+      "output_artifacts": ["hearthphoenix/wrappers/adapters/cli_adapter.py"],
+      "dependencies": ["(protocol-core).(adapter-abc).(define-adapter)", "(integration-spike).(test-real-daemon-spike)"],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 525,
+        "notes": "50% overrun buffer. Subprocess-per-request model. Simpler than Socket/HTTP but needs careful timeout handling."
+      },
+      "acceptance_criteria": [
+        "Backend: send() spawns daemon command, passes Message as JSON stdin, captures stdout as response",
+        "Frontend: one-shot invocation where argv[1] maps to Message.action and stdin maps to Message.payload",
+        "send() respects timeout parameter (kills subprocess if exceeded)",
+        "Health check via subprocess exit code",
+        "Disabled CLI frontend raises error response (SystemExit(1) for one-shot)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Phase 2 — build after spike validates ABC."
+      }
+    },
+    {
+      "id": "(adapters-phase-2).(pipe).(build-pipe-adapter)",
+      "queue_id": "adapters-phase-2",
+      "phase": "phase-2-complete",
+      "subsystem": "pipe",
+      "component": "build-pipe-adapter",
+      "name": "Build Pipe adapter",
+      "description": "Implement PipeAdapter in hearthphoenix/wrappers/adapters/pipe_adapter.py. Uses stdin/stdout JSON lines protocol. Frontend mode: reads from stdin, writes to stdout (for use by parent processes). Backend mode: connects to daemon's stdin/stdout. Reuses patterns from existing PipeTransport.",
+      "inputs": ["InterfaceAdapter ABC", "Message type", "Existing PipeTransport for reference"],
+      "input_artifacts": ["hearthphoenix/wrappers/adapters/base.py", "hearthphoenix/transports/pipe.py"],
+      "outputs": ["PipeAdapter class"],
+      "output_artifacts": ["hearthphoenix/wrappers/adapters/pipe_adapter.py"],
+      "dependencies": ["(protocol-core).(adapter-abc).(define-adapter)", "(integration-spike).(test-real-daemon-spike)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 750,
+        "notes": "50% overrun buffer. Threaded reader loop for backend mode."
+      },
+      "acceptance_criteria": [
+        "Frontend: reads JSON lines from stdin, writes responses to stdout",
+        "Backend: writes JSON lines to daemon stdin, reads from daemon stdout",
+        "Threaded reader loop for non-blocking backend reads",
+        "send() respects timeout parameter",
+        "Health check via {\"action\":\"health\"} message"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Phase 2 — build after spike validates ABC."
+      }
+    },
+    {
+      "id": "(adapters-phase-2).(file-monitor).(build-file-health-monitor)",
+      "queue_id": "adapters-phase-2",
+      "phase": "phase-2-complete",
+      "subsystem": "file-monitor",
+      "component": "build-file-health-monitor",
+      "name": "Build FileHealthMonitor",
+      "description": "Implement FileHealthMonitor in hearthphoenix/wrappers/health_monitor.py. Polls a heartbeat file written by the daemon. NOT an InterfaceAdapter. Returns HealthResult based on file mtime and contents.",
+      "inputs": ["HealthResult type", "Existing FileTransport for reference"],
+      "input_artifacts": ["hearthphoenix/health.py", "hearthphoenix/transports/file.py"],
+      "outputs": ["FileHealthMonitor class"],
+      "output_artifacts": ["hearthphoenix/wrappers/health_monitor.py"],
+      "dependencies": ["(integration-spike).(test-real-daemon-spike)"],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 300,
+        "notes": "Simplest component — file polling only, no adapter interface."
+      },
+      "acceptance_criteria": [
+        "Polls heartbeat file mtime against stale_timeout",
+        "Returns HEALTHY if file exists and fresh, DEGRADED if stale, UNHEALTHY if missing",
+        "read_status() parses file contents as JSON",
+        "Does NOT implement InterfaceAdapter"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Phase 2 — replaces the incoherent FileAdapter from v1."
+      }
+    },
+    {
+      "id": "(adapters-phase-2).(package).(adapters-init)",
+      "queue_id": "adapters-phase-2",
+      "phase": "phase-2-complete",
+      "subsystem": "package",
+      "component": "adapters-init",
+      "name": "Create adapters __init__.py with exports",
+      "description": "Create hearthphoenix/wrappers/adapters/__init__.py exporting all adapter classes.",
+      "inputs": ["All adapter implementations"],
+      "input_artifacts": [
+        "hearthphoenix/wrappers/adapters/socket_adapter.py",
+        "hearthphoenix/wrappers/adapters/http_adapter.py",
+        "hearthphoenix/wrappers/adapters/cli_adapter.py",
+        "hearthphoenix/wrappers/adapters/pipe_adapter.py"
+      ],
+      "outputs": ["adapters/__init__.py with exports"],
+      "output_artifacts": ["hearthphoenix/wrappers/adapters/__init__.py"],
+      "dependencies": [
+        "(adapters-phase-1).(socket).(build-socket-adapter)",
+        "(adapters-phase-1).(http).(build-http-adapter)",
+        "(adapters-phase-2).(cli).(build-cli-adapter)",
+        "(adapters-phase-2).(pipe).(build-pipe-adapter)"
+      ],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 150,
+        "notes": "Simple __init__.py with imports and __all__"
+      },
+      "acceptance_criteria": [
+        "Exports all 4 adapter classes + InterfaceAdapter ABC + InterfaceDirection",
+        "Clean import: from hearthphoenix.wrappers.adapters import HttpAdapter"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Must run after all adapters are built."
+      }
+    },
+    {
+      "id": "(translation-engine).(translator).(extend-translator)",
+      "queue_id": "translation-engine",
+      "phase": "phase-2-complete",
+      "subsystem": "translator",
+      "component": "extend-translator",
+      "name": "Extend MessageTranslator to all adapter types",
+      "description": "Extend the spike MessageTranslator to support CLI and Pipe adapters. Each adapter registers its serialization/deserialization functions.",
+      "inputs": ["MessageTranslator spike", "CliAdapter", "PipeAdapter"],
+      "input_artifacts": ["hearthphoenix/wrappers/translation_engine.py"],
+      "outputs": ["MessageTranslator class (final)"],
+      "output_artifacts": ["hearthphoenix/wrappers/translation_engine.py (modified)"],
+      "dependencies": [
+        "(adapters-phase-2).(package).(adapters-init)"
+      ],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 450,
+        "notes": "Extend spike with 2 more adapter types"
+      },
+      "acceptance_criteria": [
+        "to_message() and from_message() work for all 4 adapter types",
+        "CLI: maps command args + stdin <-> Message",
+        "Pipe: maps {\"action\":\"...\", ...} <-> Message",
+        "Unsupported conversion raises ValueError with clear message"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Extends the spike translator."
+      }
+    },
+    {
+      "id": "(translation-engine).(engine).(finalise-engine)",
+      "queue_id": "translation-engine",
+      "phase": "phase-2-complete",
+      "subsystem": "engine",
+      "component": "finalise-engine",
+      "name": "Finalise TranslationEngine — all adapter support",
+      "description": "Extend the spike TranslationEngine to support all frontend->backend combinations. Finalise passthrough detection, error handling, and message size enforcement.",
+      "inputs": ["TranslationEngine spike", "Extended MessageTranslator"],
+      "input_artifacts": ["hearthphoenix/wrappers/translation_engine.py"],
+      "outputs": ["TranslationEngine class (final)"],
+      "output_artifacts": ["hearthphoenix/wrappers/translation_engine.py (final)"],
+      "dependencies": ["(translation-engine).(translator).(extend-translator)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 450,
+        "notes": "Extend spike routing to all 4x4 matrix combinations"
+      },
+      "acceptance_criteria": [
+        "route() supports all frontend->backend combinations from the matrix",
+        "Passthrough detected when frontend and backend share the same protocol type",
+        "Passthrough mode: skips structural transform (still serializes/deserializes Message)",
+        "Message > 1MB returns error Message without reaching backend",
+        "Backend timeouts return error Message",
+        "Backend errors propagated to frontend with error metadata"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Final translation engine."
+      }
+    },
+    {
+      "id": "(registry).(build-registry)",
+      "queue_id": "registry",
+      "phase": "phase-2-complete",
+      "subsystem": "registry",
+      "component": "build-registry",
+      "name": "Build InterfaceRegistry",
+      "description": "Implement InterfaceRegistry that manages all adapters: register, unregister, enable, disable, start_all, stop_all. Maintains enabled/disabled state per adapter. Coordinates with TranslationEngine for message routing. Wires queue overflow policy into frontend adapters.",
+      "inputs": ["InterfaceAdapter ABC", "TranslationEngine final", "Queue overflow policy"],
+      "input_artifacts": [
+        "hearthphoenix/wrappers/adapters/base.py",
+        "hearthphoenix/wrappers/translation_engine.py"
+      ],
+      "outputs": ["InterfaceRegistry class"],
+      "output_artifacts": ["hearthphoenix/wrappers/interface_registry.py"],
+      "dependencies": [
+        "(translation-engine).(engine).(finalise-engine)",
+        "(policies).(queue-overflow).(define-policy)"
+      ],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 500,
+        "notes": "State management + lifecycle coordination + queue policy wiring"
+      },
+      "acceptance_criteria": [
+        "register(adapter) adds to registry with enabled=True by default",
+        "enable(name) calls adapter.start() if not already started",
+        "disable(name) calls adapter.stop() and sets enabled=False",
+        "Disabled adapter in registry: is_connected() returns False, no messages routed to it",
+        "start_all() starts backend first, then all enabled frontends",
+        "stop_all() stops frontends first, then backend",
+        "list_frontends() returns {name: enabled} dict"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Depends on TranslationEngine and queue policy."
+      }
+    },
+    {
+      "id": "(daemon-wrapper).(build-wrapper)",
+      "queue_id": "daemon-wrapper",
+      "phase": "phase-2-complete",
+      "subsystem": "wrapper",
+      "component": "build-wrapper",
+      "name": "Build DaemonWrapper orchestrator",
+      "description": "Implement DaemonWrapper — the top-level class that owns the daemon lifecycle (via WorkerLifecycle), the InterfaceRegistry, the TranslationEngine, and optionally a FileHealthMonitor. Provides start/stop/status/toggle_frontend API. No reconfigure() hot-swap in v1.",
+      "inputs": ["InterfaceRegistry", "TranslationEngine final", "WorkerLifecycle", "CrashLoopDetector", "FileHealthMonitor", "Health aggregation policy"],
+      "input_artifacts": [
+        "hearthphoenix/wrappers/interface_registry.py",
+        "hearthphoenix/wrappers/translation_engine.py",
+        "hearthphoenix/wrappers/health_monitor.py",
+        "hearthphoenix/lifecycle.py",
+        "hearthphoenix/health.py"
+      ],
+      "outputs": ["DaemonWrapper class"],
+      "output_artifacts": ["hearthphoenix/wrappers/daemon_wrapper.py"],
+      "dependencies": [
+        "(registry).(build-registry)",
+        "(adapters-phase-2).(file-monitor).(build-file-health-monitor)",
+        "(policies).(health-aggregation).(define-policy)"
+      ],
+      "estimated_effort": {
+        "relative_size": "L",
+        "token_estimate": 900,
+        "notes": "Orchestrator — ties everything together with lifecycle, crash detection, health aggregation, and API"
+      },
+      "acceptance_criteria": [
+        "start() spawns daemon, starts backend, starts all enabled frontends",
+        "stop() gracefully stops frontends, backend, kills daemon",
+        "status() returns: daemon_pid, daemon_status, state, frontends (name->enabled->connected), backend_health, file_monitor_health",
+        "toggle_frontend(name, enabled) enables/disables at runtime",
+        "Crash loop detection: after N crashes, enters unrecoverable state",
+        "States: cold, running, degraded, unrecoverable (mirrors Supervisor)",
+        "Health aggregation: backend health is canonical for state machine"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Final integration piece — depends on registry, monitor, and policies."
+      }
+    },
+    {
+      "id": "(daemon-wrapper).(package).(wrappers-init)",
+      "queue_id": "daemon-wrapper",
+      "phase": "phase-2-complete",
+      "subsystem": "package",
+      "component": "wrappers-init",
+      "name": "Create wrappers __init__.py with public API exports",
+      "description": "Create hearthphoenix/wrappers/__init__.py exporting DaemonWrapper, InterfaceRegistry, TranslationEngine, MessageTranslator, InterfaceAdapter, InterfaceDirection, Message, FileHealthMonitor, and all adapter classes.",
+      "inputs": ["All wrappers modules"],
+      "input_artifacts": [
+        "hearthphoenix/wrappers/daemon_wrapper.py",
+        "hearthphoenix/wrappers/interface_registry.py",
+        "hearthphoenix/wrappers/translation_engine.py",
+        "hearthphoenix/wrappers/health_monitor.py",
+        "hearthphoenix/wrappers/protocol.py",
+        "hearthphoenix/wrappers/adapters/__init__.py"
+      ],
+      "outputs": ["wrappers/__init__.py with public API"],
+      "output_artifacts": ["hearthphoenix/wrappers/__init__.py"],
+      "dependencies": ["(daemon-wrapper).(build-wrapper)"],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 150,
+        "notes": "Simple exports file"
+      },
+      "acceptance_criteria": [
+        "from hearthphoenix.wrappers import DaemonWrapper works",
+        "All public types accessible via wrappers package",
+        "Clean __all__ list"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Must run after DaemonWrapper is complete."
+      }
+    },
+    {
+      "id": "(supervisor-integration).(wrap-extension).(extend-wrap)",
+      "queue_id": "supervisor-integration",
+      "phase": "phase-2-complete",
+      "subsystem": "wrap-extension",
+      "component": "extend-wrap",
+      "name": "Add wrap_worker() and wrap_daemon() entry points",
+      "description": "Modify Supervisor to add wrap_worker() (existing behavior) and wrap_daemon() (returns DaemonWrapper) as separate classmethods. Deprecate wrap() with a warning. Update hearthphoenix/__init__.py to export new types.",
+      "inputs": ["DaemonWrapper", "Supervisor class", "Existing __init__.py"],
+      "input_artifacts": [
+        "hearthphoenix/supervisor.py",
+        "hearthphoenix/__init__.py",
+        "hearthphoenix/wrappers/__init__.py"
+      ],
+      "outputs": ["Updated supervisor.py", "Updated __init__.py"],
+      "output_artifacts": [
+        "hearthphoenix/supervisor.py (modified)",
+        "hearthphoenix/__init__.py (modified)"
+      ],
+      "dependencies": ["(daemon-wrapper).(package).(wrappers-init)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 500,
+        "notes": "Separate entry points + deprecation warning + export expansion"
+      },
+      "acceptance_criteria": [
+        "Supervisor.wrap_worker('./worker.py') — existing behavior, returns (Supervisor, CapabilityReport)",
+        "Supervisor.wrap_daemon('./daemon', backend=..., frontends=[...]) — returns (DaemonWrapper, CapabilityReport)",
+        "Supervisor.wrap() emits DeprecationWarning and delegates to wrap_worker()",
+        "hearthphoenix/__init__.py exports DaemonWrapper, InterfaceAdapter, FileHealthMonitor, InterfaceDirection, Message",
+        "All existing tests pass without modification"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Critical: must not break existing behavior. Run all existing tests after this task."
+      }
+    },
+    {
+      "id": "(testing).(unit).(test-protocol)",
+      "queue_id": "testing",
+      "phase": "phase-2-complete",
+      "subsystem": "unit",
+      "component": "test-protocol",
+      "name": "Test Message type & InterfaceDirection",
+      "description": "Write unit tests for the Message dataclass and InterfaceDirection enum. Verify immutability, default values, version field, serialization round-trip.",
+      "inputs": ["protocol.py"],
+      "input_artifacts": ["hearthphoenix/wrappers/protocol.py"],
+      "outputs": ["tests/test_wrappers_protocol.py"],
+      "output_artifacts": ["tests/test_wrappers_protocol.py"],
+      "dependencies": ["(protocol-core).(message).(define-message)"],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 250,
+        "notes": "Simple dataclass + enum tests"
+      },
+      "acceptance_criteria": [
+        "Message(action='test') has empty payload and metadata dicts, version=1",
+        "Message is frozen (cannot mutate fields)",
+        "InterfaceDirection enum has correct members",
+        "Message can be serialized to/from JSON (via dataclasses.asdict)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Can run immediately after protocol.py exists"
+      }
+    },
+    {
+      "id": "(testing).(unit).(test-adapters)",
+      "queue_id": "testing",
+      "phase": "phase-2-complete",
+      "subsystem": "unit",
+      "component": "test-adapters",
+      "name": "Test each adapter implementation",
+      "description": "Write unit tests for all 4 adapters. Pattern: follow existing tests/test_transports/ structure. Test: configure output, health check, send/receive with timeout, start/stop lifecycle, direction property, passthrough flag, queue overflow.",
+      "inputs": ["All adapter implementations"],
+      "input_artifacts": [
+        "hearthphoenix/wrappers/adapters/socket_adapter.py",
+        "hearthphoenix/wrappers/adapters/http_adapter.py",
+        "hearthphoenix/wrappers/adapters/cli_adapter.py",
+        "hearthphoenix/wrappers/adapters/pipe_adapter.py"
+      ],
+      "outputs": ["Per-adapter test files"],
+      "output_artifacts": [
+        "tests/test_wrappers_adapters/__init__.py",
+        "tests/test_wrappers_adapters/test_socket_adapter.py",
+        "tests/test_wrappers_adapters/test_http_adapter.py",
+        "tests/test_wrappers_adapters/test_cli_adapter.py",
+        "tests/test_wrappers_adapters/test_pipe_adapter.py"
+      ],
+      "dependencies": ["(adapters-phase-2).(package).(adapters-init)"],
+      "estimated_effort": {
+        "relative_size": "L",
+        "token_estimate": 1200,
+        "notes": "4 adapter test files, each with multiple test cases. Includes queue overflow tests."
+      },
+      "acceptance_criteria": [
+        "Socket adapter: test frontend listen+accept, backend connect+send, health check, timeout",
+        "HTTP adapter: test GET /health, POST /invoke, error responses, ThreadingHTTPServer",
+        "CLI adapter: test subprocess invocation, exit code handling, timeout kills subprocess",
+        "Pipe adapter: test stdin->stdout round-trip, reader thread, timeout",
+        "Each adapter tested in both frontend and backend modes where applicable",
+        "Queue overflow returns error Message with reason='queue_overflow'",
+        "All adapter tests pass with pytest"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Can start once all adapters exist."
+      }
+    },
+    {
+      "id": "(testing).(unit).(test-translation)",
+      "queue_id": "testing",
+      "phase": "phase-2-complete",
+      "subsystem": "unit",
+      "component": "test-translation",
+      "name": "Test TranslationEngine and MessageTranslator",
+      "description": "Write unit tests for MessageTranslator (all adapter->Message conversions) and TranslationEngine (routing, passthrough, error handling). Test all frontend->backend combinations from the translation matrix.",
+      "inputs": ["TranslationEngine final", "MessageTranslator final", "All adapters"],
+      "input_artifacts": [
+        "hearthphoenix/wrappers/translation_engine.py",
+        "hearthphoenix/wrappers/adapters/ (all)"
+      ],
+      "outputs": ["tests/test_translation_engine.py"],
+      "output_artifacts": ["tests/test_translation_engine.py"],
+      "dependencies": [
+        "(translation-engine).(engine).(finalise-engine)",
+        "(testing).(unit).(test-adapters)"
+      ],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 800,
+        "notes": "Translation matrix tests + passthrough tests + error handling tests + message size tests"
+      },
+      "acceptance_criteria": [
+        "Test: HTTP frontend -> Socket backend translation",
+        "Test: Socket frontend -> HTTP backend translation",
+        "Test: CLI frontend -> Pipe backend translation",
+        "Test: Passthrough mode: Socket->Socket (skip structural transform)",
+        "Test: Passthrough mode: HTTP->HTTP (skip structural transform)",
+        "Test: Message > 1MB rejected with error Message",
+        "Test: Backend timeout returns error Message",
+        "Test: Invalid frontend message returns error, not forwarded to backend",
+        "All matrix combinations from design doc section 3.2 tested"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Core translation tests — needs adapters for test setup."
+      }
+    },
+    {
+      "id": "(testing).(unit).(test-registry)",
+      "queue_id": "testing",
+      "phase": "phase-2-complete",
+      "subsystem": "unit",
+      "component": "test-registry",
+      "name": "Test InterfaceRegistry",
+      "description": "Write unit tests for InterfaceRegistry: register, unregister, enable, disable, start_all, stop_all. Test toggle behavior: disabled adapters release ports, re-enable re-binds.",
+      "inputs": ["InterfaceRegistry", "Mock adapters"],
+      "input_artifacts": ["hearthphoenix/wrappers/interface_registry.py"],
+      "outputs": ["tests/test_interface_registry.py"],
+      "output_artifacts": ["tests/test_interface_registry.py"],
+      "dependencies": ["(registry).(build-registry)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 500,
+        "notes": "State machine tests + lifecycle coordination"
+      },
+      "acceptance_criteria": [
+        "Test: register, enable, disable, unregister lifecycle",
+        "Test: disabled adapter not in list_frontends or shows enabled=False",
+        "Test: start_all starts backend first, then frontends",
+        "Test: stop_all stops frontends first, then backend",
+        "Test: re-enable calls adapter.start() again",
+        "Test: duplicate register raises error"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Can run in parallel with other unit tests."
+      }
+    },
+    {
+      "id": "(testing).(unit).(test-health-monitor)",
+      "queue_id": "testing",
+      "phase": "phase-2-complete",
+      "subsystem": "unit",
+      "component": "test-health-monitor",
+      "name": "Test FileHealthMonitor",
+      "description": "Write unit tests for FileHealthMonitor: healthy file, stale file, missing file, JSON parsing.",
+      "inputs": ["FileHealthMonitor"],
+      "input_artifacts": ["hearthphoenix/wrappers/health_monitor.py"],
+      "outputs": ["tests/test_health_monitor.py"],
+      "output_artifacts": ["tests/test_health_monitor.py"],
+      "dependencies": ["(adapters-phase-2).(file-monitor).(build-file-health-monitor)"],
+      "estimated_effort": {
+        "relative_size": "S",
+        "token_estimate": 250,
+        "notes": "Simple file polling tests"
+      },
+      "acceptance_criteria": [
+        "Test: healthy file returns HEALTHY",
+        "Test: stale file (mtime > timeout) returns DEGRADED",
+        "Test: missing file returns UNHEALTHY",
+        "Test: JSON parsing of file contents",
+        "Test: stale_timeout configurable"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Can run in parallel with other unit tests."
+      }
+    },
+    {
+      "id": "(testing).(unit).(test-daemon-wrapper)",
+      "queue_id": "testing",
+      "phase": "phase-2-complete",
+      "subsystem": "unit",
+      "component": "test-daemon-wrapper",
+      "name": "Test DaemonWrapper orchestrator",
+      "description": "Write unit tests for DaemonWrapper: start/stop lifecycle, status output, toggle_frontend, crash loop detection, health aggregation. Use mock adapters and mock lifecycle. No reconfigure tests in v1.",
+      "inputs": ["DaemonWrapper", "Mock WorkerLifecycle", "Mock adapters"],
+      "input_artifacts": ["hearthphoenix/wrappers/daemon_wrapper.py"],
+      "outputs": ["tests/test_daemon_wrapper.py"],
+      "output_artifacts": ["tests/test_daemon_wrapper.py"],
+      "dependencies": ["(daemon-wrapper).(build-wrapper)"],
+      "estimated_effort": {
+        "relative_size": "M",
+        "token_estimate": 700,
+        "notes": "Orchestrator tests with mocked dependencies"
+      },
+      "acceptance_criteria": [
+        "Test: start spawns daemon, starts backend, starts frontends",
+        "Test: stop kills daemon, stops all adapters",
+        "Test: status includes daemon PID, state, frontend states, backend health, file monitor health",
+        "Test: toggle_frontend disables/enables individual frontend",
+        "Test: crash loop detection escalates to unrecoverable",
+        "Test: state transitions: cold -> running -> degraded -> unrecoverable",
+        "Test: health aggregation — backend health drives state, frontend health is advisory"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": true,
+        "blocked_by_external_dependency": false,
+        "notes": "Can run in parallel with registry and translation tests."
+      }
+    },
+    {
+      "id": "(testing).(integration).(test-real-daemon)",
+      "queue_id": "testing",
+      "phase": "phase-2-complete",
+      "subsystem": "integration",
+      "component": "test-real-daemon",
+      "name": "Integration test with real echo daemon",
+      "description": "Write an end-to-end integration test that spawns a real daemon process (simple echo server), wraps it with DaemonWrapper using multiple frontends (HTTP + Socket + CLI), and verifies messages flow correctly through all frontends. Also test passthrough mode, queue overflow, and file monitor.",
+      "inputs": ["DaemonWrapper", "All adapters", "FileHealthMonitor", "conftest fixtures"],
+      "input_artifacts": [
+        "hearthphoenix/wrappers/daemon_wrapper.py",
+        "tests/integration/conftest.py"
+      ],
+      "outputs": ["tests/integration/test_daemon_wrapper_integration.py"],
+      "output_artifacts": ["tests/integration/test_daemon_wrapper_integration.py"],
+      "dependencies": [
+        "(daemon-wrapper).(build-wrapper)",
+        "(testing).(unit).(test-adapters)"
+      ],
+      "estimated_effort": {
+        "relative_size": "L",
+        "token_estimate": 1000,
+        "notes": "Real processes, real ports, real message flow"
+      },
+      "acceptance_criteria": [
+        "Test: echo daemon wrapped with HTTP+Socket+CLI frontends",
+        "Test: health check via all 3 frontends returns healthy",
+        "Test: message sent via HTTP frontend reaches daemon and response returns",
+        "Test: message sent via Socket frontend reaches daemon and response returns",
+        "Test: message sent via CLI frontend reaches daemon and response returns",
+        "Test: passthrough mode (Socket->Socket) skips structural transform",
+        "Test: toggle_frontend disables HTTP, HTTP calls fail, Socket still works",
+        "Test: queue overflow returns error Message",
+        "Test: file monitor reports correct health based on heartbeat file",
+        "Test: daemon crash triggers crash loop detection and recovery",
+        "Test: stop cleans up all ports and processes",
+        "All integration tests clean up properly (use conftest fixture pattern)"
+      ],
+      "metadata": {
+        "requires_human_input": false,
+        "can_run_in_parallel": false,
+        "blocked_by_external_dependency": false,
+        "notes": "Final validation — must pass before declaring feature complete."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "(protocol-core).(message).(define-message)",
+      "to": "(protocol-core).(adapter-abc).(define-adapter)",
+      "reason": "InterfaceAdapter.send() uses Message type in signature"
+    },
+    {
+      "from": "(protocol-core).(adapter-abc).(define-adapter)",
+      "to": "(adapters-phase-1).(socket).(build-socket-adapter)",
+      "reason": "SocketAdapter implements InterfaceAdapter ABC"
+    },
+    {
+      "from": "(protocol-core).(adapter-abc).(define-adapter)",
+      "to": "(adapters-phase-1).(http).(build-http-adapter)",
+      "reason": "HttpAdapter implements InterfaceAdapter ABC"
+    },
+    {
+      "from": "(adapters-phase-1).(socket).(build-socket-adapter)",
+      "to": "(translation-spike).(translator).(build-translator-spike)",
+      "reason": "MessageTranslator needs SocketAdapter for conversion registry"
+    },
+    {
+      "from": "(adapters-phase-1).(http).(build-http-adapter)",
+      "to": "(translation-spike).(translator).(build-translator-spike)",
+      "reason": "MessageTranslator needs HttpAdapter for conversion registry"
+    },
+    {
+      "from": "(translation-spike).(translator).(build-translator-spike)",
+      "to": "(translation-spike).(engine).(build-engine-spike)",
+      "reason": "TranslationEngine uses MessageTranslator for conversions"
+    },
+    {
+      "from": "(translation-spike).(engine).(build-engine-spike)",
+      "to": "(integration-spike).(test-real-daemon-spike)",
+      "reason": "Integration test needs TranslationEngine to route messages"
+    },
+    {
+      "from": "(integration-spike).(test-real-daemon-spike)",
+      "to": "(policies).(health-aggregation).(define-policy)",
+      "reason": "Policies defined after spike validates architecture"
+    },
+    {
+      "from": "(integration-spike).(test-real-daemon-spike)",
+      "to": "(policies).(queue-overflow).(define-policy)",
+      "reason": "Policies defined after spike validates architecture"
+    },
+    {
+      "from": "(integration-spike).(test-real-daemon-spike)",
+      "to": "(adapters-phase-2).(cli).(build-cli-adapter)",
+      "reason": "Remaining adapters built after spike validates ABC"
+    },
+    {
+      "from": "(integration-spike).(test-real-daemon-spike)",
+      "to": "(adapters-phase-2).(pipe).(build-pipe-adapter)",
+      "reason": "Remaining adapters built after spike validates ABC"
+    },
+    {
+      "from": "(integration-spike).(test-real-daemon-spike)",
+      "to": "(adapters-phase-2).(file-monitor).(build-file-health-monitor)",
+      "reason": "FileHealthMonitor built after spike validates architecture"
+    },
+    {
+      "from": "(protocol-core).(adapter-abc).(define-adapter)",
+      "to": "(adapters-phase-2).(cli).(build-cli-adapter)",
+      "reason": "CliAdapter implements InterfaceAdapter ABC"
+    },
+    {
+      "from": "(protocol-core).(adapter-abc).(define-adapter)",
+      "to": "(adapters-phase-2).(pipe).(build-pipe-adapter)",
+      "reason": "PipeAdapter implements InterfaceAdapter ABC"
+    },
+    {
+      "from": "(adapters-phase-1).(socket).(build-socket-adapter)",
+      "to": "(adapters-phase-2).(package).(adapters-init)",
+      "reason": "All adapters must exist before package init"
+    },
+    {
+      "from": "(adapters-phase-1).(http).(build-http-adapter)",
+      "to": "(adapters-phase-2).(package).(adapters-init)",
+      "reason": "All adapters must exist before package init"
+    },
+    {
+      "from": "(adapters-phase-2).(cli).(build-cli-adapter)",
+      "to": "(adapters-phase-2).(package).(adapters-init)",
+      "reason": "All adapters must exist before package init"
+    },
+    {
+      "from": "(adapters-phase-2).(pipe).(build-pipe-adapter)",
+      "to": "(adapters-phase-2).(package).(adapters-init)",
+      "reason": "All adapters must exist before package init"
+    },
+    {
+      "from": "(adapters-phase-2).(package).(adapters-init)",
+      "to": "(translation-engine).(translator).(extend-translator)",
+      "reason": "MessageTranslator needs all adapter types for conversion registry"
+    },
+    {
+      "from": "(translation-engine).(translator).(extend-translator)",
+      "to": "(translation-engine).(engine).(finalise-engine)",
+      "reason": "TranslationEngine uses MessageTranslator for conversions"
+    },
+    {
+      "from": "(translation-engine).(engine).(finalise-engine)",
+      "to": "(registry).(build-registry)",
+      "reason": "InterfaceRegistry uses TranslationEngine for message routing"
+    },
+    {
+      "from": "(policies).(queue-overflow).(define-policy)",
+      "to": "(registry).(build-registry)",
+      "reason": "InterfaceRegistry wires queue overflow policy into frontends"
+    },
+    {
+      "from": "(registry).(build-registry)",
+      "to": "(daemon-wrapper).(build-wrapper)",
+      "reason": "DaemonWrapper owns an InterfaceRegistry"
+    },
+    {
+      "from": "(adapters-phase-2).(file-monitor).(build-file-health-monitor)",
+      "to": "(daemon-wrapper).(build-wrapper)",
+      "reason": "DaemonWrapper optionally owns a FileHealthMonitor"
+    },
+    {
+      "from": "(policies).(health-aggregation).(define-policy)",
+      "to": "(daemon-wrapper).(build-wrapper)",
+      "reason": "DaemonWrapper applies health aggregation policy"
+    },
+    {
+      "from": "(daemon-wrapper).(build-wrapper)",
+      "to": "(daemon-wrapper).(package).(wrappers-init)",
+      "reason": "Package init exports DaemonWrapper"
+    },
+    {
+      "from": "(daemon-wrapper).(package).(wrappers-init)",
+      "to": "(supervisor-integration).(wrap-extension).(extend-wrap)",
+      "reason": "Supervisor.wrap_daemon() needs DaemonWrapper importable"
+    },
+    {
+      "from": "(protocol-core).(message).(define-message)",
+      "to": "(testing).(unit).(test-protocol)",
+      "reason": "Test the Message type after it's defined"
+    },
+    {
+      "from": "(adapters-phase-2).(package).(adapters-init)",
+      "to": "(testing).(unit).(test-adapters)",
+      "reason": "All adapters must exist before testing them"
+    },
+    {
+      "from": "(translation-engine).(engine).(finalise-engine)",
+      "to": "(testing).(unit).(test-translation)",
+      "reason": "TranslationEngine must exist before testing"
+    },
+    {
+      "from": "(testing).(unit).(test-adapters)",
+      "to": "(testing).(unit).(test-translation)",
+      "reason": "Translation tests need working adapter fixtures from adapter tests"
+    },
+    {
+      "from": "(registry).(build-registry)",
+      "to": "(testing).(unit).(test-registry)",
+      "reason": "InterfaceRegistry must exist before testing"
+    },
+    {
+      "from": "(adapters-phase-2).(file-monitor).(build-file-health-monitor)",
+      "to": "(testing).(unit).(test-health-monitor)",
+      "reason": "FileHealthMonitor must exist before testing"
+    },
+    {
+      "from": "(daemon-wrapper).(build-wrapper)",
+      "to": "(testing).(unit).(test-daemon-wrapper)",
+      "reason": "DaemonWrapper must exist before testing"
+    },
+    {
+      "from": "(daemon-wrapper).(build-wrapper)",
+      "to": "(testing).(integration).(test-real-daemon)",
+      "reason": "Integration tests need DaemonWrapper"
+    },
+    {
+      "from": "(testing).(unit).(test-adapters)",
+      "to": "(testing).(integration).(test-real-daemon)",
+      "reason": "Integration tests reuse adapter test patterns"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "wrappers-protocol",
+      "path": "hearthphoenix/wrappers/protocol.py",
+      "description": "Message dataclass (with version), InterfaceDirection enum",
+      "type": "code",
+      "produced_by": ["(protocol-core).(message).(define-message)"],
+      "consumed_by": [
+        "(protocol-core).(adapter-abc).(define-adapter)",
+        "(translation-spike).(translator).(build-translator-spike)",
+        "(testing).(unit).(test-protocol)"
+      ]
+    },
+    {
+      "id": "wrappers-adapters-base",
+      "path": "hearthphoenix/wrappers/adapters/base.py",
+      "description": "InterfaceAdapter ABC with send(timeout)",
+      "type": "code",
+      "produced_by": ["(protocol-core).(adapter-abc).(define-adapter)"],
+      "consumed_by": [
+        "(adapters-phase-1).(socket).(build-socket-adapter)",
+        "(adapters-phase-1).(http).(build-http-adapter)",
+        "(adapters-phase-2).(cli).(build-cli-adapter)",
+        "(adapters-phase-2).(pipe).(build-pipe-adapter)",
+        "(registry).(build-registry)"
+      ]
+    },
+    {
+      "id": "wrappers-translation-engine",
+      "path": "hearthphoenix/wrappers/translation_engine.py",
+      "description": "TranslationEngine + MessageTranslator (final)",
+      "type": "code",
+      "produced_by": [
+        "(translation-spike).(translator).(build-translator-spike)",
+        "(translation-spike).(engine).(build-engine-spike)",
+        "(translation-engine).(translator).(extend-translator)",
+        "(translation-engine).(engine).(finalise-engine)"
+      ],
+      "consumed_by": [
+        "(registry).(build-registry)",
+        "(daemon-wrapper).(build-wrapper)",
+        "(testing).(unit).(test-translation)"
+      ]
+    },
+    {
+      "id": "wrappers-interface-registry",
+      "path": "hearthphoenix/wrappers/interface_registry.py",
+      "description": "InterfaceRegistry class",
+      "type": "code",
+      "produced_by": ["(registry).(build-registry)"],
+      "consumed_by": [
+        "(daemon-wrapper).(build-wrapper)",
+        "(testing).(unit).(test-registry)"
+      ]
+    },
+    {
+      "id": "wrappers-daemon-wrapper",
+      "path": "hearthphoenix/wrappers/daemon_wrapper.py",
+      "description": "DaemonWrapper orchestrator",
+      "type": "code",
+      "produced_by": ["(daemon-wrapper).(build-wrapper)"],
+      "consumed_by": [
+        "(daemon-wrapper).(package).(wrappers-init)",
+        "(supervisor-integration).(wrap-extension).(extend-wrap)",
+        "(testing).(unit).(test-daemon-wrapper)",
+        "(testing).(integration).(test-real-daemon)"
+      ]
+    },
+    {
+      "id": "wrappers-health-monitor",
+      "path": "hearthphoenix/wrappers/health_monitor.py",
+      "description": "FileHealthMonitor class",
+      "type": "code",
+      "produced_by": ["(adapters-phase-2).(file-monitor).(build-file-health-monitor)"],
+      "consumed_by": [
+        "(daemon-wrapper).(build-wrapper)",
+        "(testing).(unit).(test-health-monitor)"
+      ]
+    },
+    {
+      "id": "hearthphoenix-supervisor-modified",
+      "path": "hearthphoenix/supervisor.py",
+      "description": "Supervisor with wrap_worker() and wrap_daemon()",
+      "type": "code",
+      "produced_by": ["(supervisor-integration).(wrap-extension).(extend-wrap)"]
+    },
+    {
+      "id": "test-wrappers-protocol",
+      "path": "tests/test_wrappers_protocol.py",
+      "description": "Unit tests for Message and InterfaceDirection",
+      "type": "test",
+      "produced_by": ["(testing).(unit).(test-protocol)"]
+    },
+    {
+      "id": "test-wrappers-adapters",
+      "path": "tests/test_wrappers_adapters/",
+      "description": "Unit tests for all 4 adapters",
+      "type": "test",
+      "produced_by": ["(testing).(unit).(test-adapters)"],
+      "consumed_by": ["(testing).(unit).(test-translation)", "(testing).(integration).(test-real-daemon)"]
+    },
+    {
+      "id": "test-translation-engine",
+      "path": "tests/test_translation_engine.py",
+      "description": "Unit tests for TranslationEngine and MessageTranslator",
+      "type": "test",
+      "produced_by": ["(testing).(unit).(test-translation)"]
+    },
+    {
+      "id": "test-interface-registry",
+      "path": "tests/test_interface_registry.py",
+      "description": "Unit tests for InterfaceRegistry",
+      "type": "test",
+      "produced_by": ["(testing).(unit).(test-registry)"]
+    },
+    {
+      "id": "test-health-monitor",
+      "path": "tests/test_health_monitor.py",
+      "description": "Unit tests for FileHealthMonitor",
+      "type": "test",
+      "produced_by": ["(testing).(unit).(test-health-monitor)"]
+    },
+    {
+      "id": "test-daemon-wrapper",
+      "path": "tests/test_daemon_wrapper.py",
+      "description": "Unit tests for DaemonWrapper",
+      "type": "test",
+      "produced_by": ["(testing).(unit).(test-daemon-wrapper)"]
+    },
+    {
+      "id": "test-daemon-wrapper-integration",
+      "path": "tests/integration/test_daemon_wrapper_integration.py",
+      "description": "Integration tests with real echo daemon",
+      "type": "test",
+      "produced_by": ["(testing).(integration).(test-real-daemon)"]
+    }
+  ],
+  "metadata": {
+    "total_tasks": 25,
+    "total_relative_size_distribution": { "S": 9, "M": 13, "L": 3 },
+    "total_estimated_tokens": 13400,
+    "phases": {
+      "phase-1-spike": {
+        "tasks": 6,
+        "estimated_tokens": 4000,
+        "goal": "Validate ABC, passthrough semantics, and threading model"
+      },
+      "phase-2-complete": {
+        "tasks": 19,
+        "estimated_tokens": 9400,
+        "goal": "Ship complete wrappers subpackage with full test coverage"
+      }
+    },
+    "critical_path_task_ids": [
+      "(protocol-core).(message).(define-message)",
+      "(protocol-core).(adapter-abc).(define-adapter)",
+      "(adapters-phase-1).(socket).(build-socket-adapter)",
+      "(adapters-phase-1).(http).(build-http-adapter)",
+      "(translation-spike).(translator).(build-translator-spike)",
+      "(translation-spike).(engine).(build-engine-spike)",
+      "(integration-spike).(test-real-daemon-spike)",
+      "(adapters-phase-2).(cli).(build-cli-adapter)",
+      "(adapters-phase-2).(pipe).(build-pipe-adapter)",
+      "(adapters-phase-2).(package).(adapters-init)",
+      "(translation-engine).(translator).(extend-translator)",
+      "(translation-engine).(engine).(finalise-engine)",
+      "(registry).(build-registry)",
+      "(daemon-wrapper).(build-wrapper)",
+      "(daemon-wrapper).(package).(wrappers-init)",
+      "(supervisor-integration).(wrap-extension).(extend-wrap)"
+    ],
+    "critical_path_task_count": 16,
+    "parallelizable_task_groups": [
+      {
+        "group_id": "adapters-phase-1-parallel",
+        "description": "Socket and HTTP adapters can be built simultaneously once the ABC is defined",
+        "task_ids": [
+          "(adapters-phase-1).(socket).(build-socket-adapter)",
+          "(adapters-phase-1).(http).(build-http-adapter)"
+        ]
+      },
+      {
+        "group_id": "adapters-phase-2-parallel",
+        "description": "CLI, Pipe, and FileHealthMonitor can be built simultaneously after spike",
+        "task_ids": [
+          "(adapters-phase-2).(cli).(build-cli-adapter)",
+          "(adapters-phase-2).(pipe).(build-pipe-adapter)",
+          "(adapters-phase-2).(file-monitor).(build-file-health-monitor)"
+        ]
+      },
+      {
+        "group_id": "policies-parallel",
+        "description": "Health aggregation and queue overflow policies can be defined in parallel",
+        "task_ids": [
+          "(policies).(health-aggregation).(define-policy)",
+          "(policies).(queue-overflow).(define-policy)"
+        ]
+      },
+      {
+        "group_id": "unit-tests-parallel",
+        "description": "Unit tests for protocol, registry, health monitor, and daemon-wrapper can run in parallel",
+        "task_ids": [
+          "(testing).(unit).(test-protocol)",
+          "(testing).(unit).(test-registry)",
+          "(testing).(unit).(test-health-monitor)",
+          "(testing).(unit).(test-daemon-wrapper)"
+        ]
+      }
+    ],
+    "assumptions": [
+      "Python 3.10+ stdlib only for HTTP adapter (http.server.ThreadingHTTPServer)",
+      "Existing WorkerLifecycle, CrashLoopDetector, and SnapshotManager remain stable",
+      "Existing Transport implementations can be referenced for adapter patterns but are not modified",
+      "All tests use pytest with existing conftest fixtures",
+      "Unix domain sockets available on test runners (Linux/macOS CI)",
+      "No new external dependencies (stdlib only for adapters)"
+    ],
+    "notes": "Phase 1 (spike) has 6 tasks / ~4K tokens. Phase 2 (complete) has 19 tasks / ~9.4K tokens. Total ~13.4K tokens. Adapter tasks include 50% overrun buffer for shutdown/teardown/draining complexity. The design is purely additive — no existing files are modified except supervisor.py (new entry points) and __init__.py (exports). 'All existing tests pass' is a CI gate, not a discrete task."
+  }
+}
+
+--mimepack-dc1
+Content-Disposition: attachment; filename="adaptive-translation-contracts-design.md"
+Content-Type: text/markdown; charset=utf-8
+
+# Design — Adaptive Interface Translation via I/O Contracts + JIT s-expr Transforms
+
+**Status:** 📝 Design / proposal — supersedes the wire-serialization sketch in
+`interface-translation-design.md` §3.3 for the *translation* concern only. The
+adapter/registry/wrapper structure in that doc still stands.
+
+**Scope:** How protocol translation between frontend and backend adapters should
+actually work, given that (a) the original `MessageTranslator` was scaffolding
+that was never implemented, and (b) each adapter already self-serializes its
+canonical `Message` inside `send()`. Proposes per-adapter I/O contracts plus a
+JIT, s-expr-driven transform layer with a prebuilt stdlib of common adaptations.
+
+---
+
+## 1. Motivation
+
+The wrapping layer exposes one daemon through multiple frontend protocols
+(HTTP, socket, CLI, pipe) and translates between each frontend and the daemon's
+native backend protocol. The `TranslationEngine.route()` path has two modes:
+
+- **Passthrough** — same protocol on both sides: forward the `Message`.
+- **Translated** — different protocols: adapt the `Message` for the backend.
+
+The translated path was originally coded as a `from_message()`→`to_message()`
+wire round-trip, which (1) duplicated the serialization each adapter already
+does in `send()`, and (2) crashed on mismatched pairs because adapter wire
+formats differ in Python type (bytes vs str vs dict). That round-trip was
+removed; the engine now forwards the canonical `Message` and applies a
+`Message → Message` transform at the `translate()` seam (identity until a
+transform is registered). See `translation_engine.py`.
+
+**The real translation feature is not yet built.** This doc proposes what to
+build into that seam.
+
+## 2. Core idea
+
+Two separate concerns, kept distinct:
+
+1. **I/O contract (validation):** each `InterfaceAdapter` declares the shape of
+   the `Message` it accepts (inbound precondition) and emits (outbound
+   postcondition), using the existing DbC machinery
+   (`@precondition`/`@postcondition`/`@invariant`, `Contract` base). The
+   contract *validates*; it does not transform.
+
+2. **Transform (adaptation):** a `Message → Message` structural mapping for a
+   `(src_protocol, backend_protocol)` pair, registered at the `translate()`
+   seam. The transform *adapts*; it does not validate.
+
+A request flows: frontend inbound-contract → transform → backend
+inbound-contract → `backend.send()`. Response flows the reverse.
+
+## 3. JIT s-expr transforms
+
+Transforms (and optionally contract predicates) are expressed as s-expressions
+drawn from a **prebuilt stdlib of common adaptations** (e.g. rename-field,
+lift-http-path-to-action, coerce-types, wrap/unwrap-envelope, drop-field),
+composed per protocol pair, and evaluated by **pisces** (the s-expr / regex /
+Turing-complete evaluator). This makes adaptation open-ended and runtime-
+customizable rather than hardcoded — and is a natural first real consumer for
+pisces, aligning with the planned Hy→pisces swap.
+
+**Two hard requirements:**
+
+- **Compile-and-cache, never re-parse per message.** Content-address each
+  transform by the hash of its s-expr source (the FHI content-addressing
+  pattern). The hot path runs compiled/cached code keyed by that hash.
+- **Contract-gate every transform output.** A Turing-complete evaluator on the
+  message path is arbitrary code at the I/O boundary. Guard it with a DbC
+  postcondition (transform output MUST satisfy the backend's inbound contract)
+  plus a per-transform timeout. The contract is the safety net: a bad or
+  hostile s-expr cannot corrupt the path because its output is rejected. This
+  is the nucleus "absorption policy" idea made concrete.
+
+## 4. How this resolves the queue/backpressure question (old "Finding B")
+
+The bounded-queue drop-oldest overflow policy (`interface-translation-design.md`
+§6.5) cannot be wired into the *synchronous* adapter handler
+(`adapter.send()` / `_handle_connection` return a response on the same thread)
+without inventing response correlation. Under the contract model, **backpressure
+becomes a precondition**: an adapter rejects a request when it is over capacity
+(precondition fails → error `Message`), with a per-call timeout. The drop-oldest
+`BoundedQueue` is not used on the synchronous request path; admission control is
+a contract concern. (If a future async/streaming adapter is added, the queue can
+return there with correlation IDs.)
+
+## 5. Staging (build order — do NOT build all at once)
+
+1. **Callable seam (DONE in code):** `translate(message, src, backend)` applies
+   a registered `Message → Message` Python callable, identity otherwise.
+   `register_transform(src, backend, fn)` exists.
+2. **pisces eval + cache:** transforms are s-exprs evaluated by pisces; compiled
+   once, cached by content hash. Replace the Python callable with the evaluator.
+3. **Stdlib + contract gates:** ship the prebuilt s-expr stdlib of common
+   transforms; add inbound/outbound I/O contracts to each adapter; gate
+   transform output with a postcondition + timeout.
+4. **Suggestion / inference (LAST):** given a mismatch between a source contract
+   and a backend contract, *propose* a composition of stdlib transforms. Build
+   this only after the stdlib it draws from exists and there are real mismatches
+   to learn from.
+
+## 6. Integration points
+
+- `TranslationEngine.translate()` — the seam (already in code).
+- **pisces** — s-expr evaluator/substrate for transforms.
+- **FHI** — content-addressing for the compile-and-cache requirement.
+- **hy-proxy eval socket + inotify (HGT)** — runtime injection of new transforms
+  into a running wrapper.
+- hearthphoenix `Contract` / `@precondition` / `@postcondition` — the I/O
+  contract + transform-output gate.
+
+## 7. Open questions
+
+1. Contract predicate language — also s-expr (pisces), or plain Python callables?
+2. Where do adapter I/O contracts live — on the adapter class, or registered in
+   the registry alongside the adapter?
+3. Transform composition order and conflict resolution when multiple stdlib
+   transforms apply.
+4. Suggestion engine: heuristic matching vs. inference-gated (ask a model)?
+5. Cache invalidation for injected transforms (hash of s-expr source is the key;
+   what about stdlib version drift?).
+
+---
+
+## 8. Current implementation state (resume point)
+
+Uncommitted changes in the working tree (see `git diff`):
+
+- **`supervisor.py`** — `wrap_daemon()` fixed. It previously referenced
+  nonexistent `Capability` members (`SOFT_RESTART`, `STATE_TRANSFER`,
+  `GRACEFUL_SHUTDOWN`) and omitted the required `recommendations` field, so it
+  raised on every call. Now builds a valid `CapabilityReport(detected=set(),
+  missing=set(Capability), guarantee_level=BRUTE_FORCE, risks=[...],
+  recommendations=[...])`. Verified it constructs a `DaemonWrapper`.
+- **`wrappers/daemon_wrapper.py`** — replaced inline `__import__("threading")`
+  (×3) and an inline `import time` with module-level `import threading` /
+  `import time`. Style only.
+- **`wrappers/translation_engine.py`** — `_translated_route` no longer does the
+  crashing `from_message`→`to_message` wire round-trip; it calls
+  `translate(message, src, backend)` then `backend.send()`. Added
+  `MessageTranslator.translate()` (identity unless a transform is registered)
+  and `register_transform()`. The old `to_message`/`from_message` conversion
+  functions are KEPT as scaffolding (not dead code — see §1).
+- **`tests/test_translation_engine.py`** — replaced
+  `test_invalid_translation_returns_error` (asserted the removed crash path)
+  with `test_unregistered_pair_forwards_canonical_message` and
+  `test_registered_transform_is_applied`.
+
+**Verification:** `pytest tests/ --ignore=tests/integration` → **206 passed**.
+
+## 9. Next steps
+
+1. Review/greenlight this design, then TDAG it (per `PROJECT_STANDARDS.md` build
+   process) before implementing stage 2+.
+2. Build stage 2 (pisces eval + content-addressed cache) on the existing seam.
+
+## 10. Known issues (captured, not yet fixed)
+
+- **`tests/integration/test_stress.py::test_stress_rapid_updates` hangs.** It
+  enters an unbounded worker-restart loop (continuously respawns `worker.py` +
+  contract-probe subprocesses) and never terminates; running two suites at once
+  made it worse. Hypothesis: the supervisor monitor thread keeps restarting
+  under rapid `update()` churn with no terminating bound in the test. Needs a
+  focused look — likely a test bug or a missing restart bound. Unrelated to the
+  changes in §8.
+- **Doc/code divergences in `readme-docs/`** (code is source of truth per
+  `PROJECT_STANDARDS.md`):
+  - `API.md` / `ARCHITECTURE.md` document a `Message.error: str | None` field;
+    actual `protocol.py` `Message` has `action, payload, metadata, version` (no
+    `error`). Error is signaled via `action == "error"`.
+  - `API.md` documents `TranslationEngine.route(frontend_name: str, message,
+    timeout)` and `message_size_limit` ctor param; code is `route(source_adapter,
+    message)` with a module-level `MAX_MESSAGE_SIZE`.
+  - `API.md` documents `MessageTranslator.translate(message, source_adapter,
+    target_adapter)`; the implemented signature is `translate(message, src_type,
+    backend_type)` (string protocol types, derived from class name).
+  - `API.md` documents `InterfaceRegistry()` no-arg + `get/list_enabled/
+    list_all`; code is `InterfaceRegistry(backend)` + `register/enable/disable/
+    list_frontends`.
+  - `Capability` enum: API.md lists 5 members; code has 6 (adds
+    `CONTRACT_DECLARED`).
+- **`HttpAdapter` uses `HTTPServer`, not `ThreadingHTTPServer`** as the design
+  doc/taskdag specify — serializes concurrent HTTP frontend requests.
+- **`CliAdapter` frontend mode** (`_frontend_send`) is a `NOT_IMPLEMENTED`
+  placeholder; backend mode works.
+
+--mimepack-dc1
+Content-Disposition: attachment; filename="mcp-transport-and-herd-manager.md"
+Content-Type: text/markdown; charset=utf-8
+
+# MCP Transport + Herd Manager
+
+## Status: Design
+
+## Core Idea
+
+HearthPhoenix already speaks multiple transports (REST, socket, pipe, CLI, file).
+MCP is another transport — but one that makes every managed daemon natively
+accessible to any AI agent.
+
+## Per-Daemon MCP
+
+Each hearthphoenix-supervised daemon exposes an MCP server with tools derived
+from its current capabilities:
+
+- `status` — health, uptime, PID, transport info
+- `pause` / `unpause` — suspend without killing
+- `stop` / `start` / `restart` — lifecycle
+- `health` — run health checks, return structured result
+- `logs` — tail stdout/stderr
+- **Worker-specific tools** — generated from the worker's actual interface
+
+The tool schema is **not static**. When a worker is hotswapped (new version,
+new capabilities), the MCP tool list regenerates from the new worker's interface.
+No restart, no manual schema update. Agents discover new tools the moment
+they exist.
+
+## Live Schema Updates via Pisces/Hy
+
+Since workers can be scripted in Pisces, Hy, or Python:
+
+1. Agent writes a new capability (a function, a handler, a tool)
+2. Pushes it to the daemon via hearthphoenix hotswap (transactional, with rollback)
+3. MCP schema regenerates to include the new tool
+4. Agent (or any other agent) can immediately call it via MCP
+
+This makes the infrastructure **self-extending at runtime**. An agent can
+grow its own tool surface without any human deployment step.
+
+The schema generation should walk the worker's public interface (functions,
+methods, exposed endpoints) and produce MCP tool definitions with:
+- Name from function name
+- Description from docstring
+- Input schema from type hints or Pisces type contracts
+- Output format from return type
+
+## Herd Manager
+
+A hearthphoenix instance that supervises *other hearthphoenix instances*.
+Itself also an MCP server, providing fleet-level operations:
+
+### Fleet Commands
+
+- `list-all` — all managed daemons with status
+- `start-all` / `stop-all` / `pause-all` / `unpause-all` — bulk lifecycle
+- `status-running` / `status-paused` / `status-stopped` / `status-error` / `status-good` — filtered views
+- `shutdown` — ordered shutdown respecting group priorities
+- `health-all` — aggregate health check
+
+### Routing
+
+The herd manager can route MCP tool calls to the correct daemon:
+- `herd.daemon-name.tool-name` namespacing, or
+- Flat namespace with daemon prefix, or
+- Discovery-based (agent asks "who can do X?")
+
+### Recursion
+
+Since the herd manager is itself a hearthphoenix instance, it can be:
+- Supervised by a higher-level herd manager (clusters of clusters)
+- Hotswapped (update fleet management logic without dropping daemons)
+- Extended at runtime (add new fleet-level tools via Pisces/Hy)
+
+## Integration with Xylem
+
+Xylem's `xylem-dm` serves as the lightweight fallback (zero dependencies,
+always works). When hearthphoenix is available:
+
+- `xylem-dm start --supervised` uses hearthphoenix under the hood
+- Xylem server itself becomes a hearthphoenix-managed daemon
+- Agents in xylem get MCP access to all managed daemons
+- The herd manager can live inside xylem's xonsh session
+
+## Transport Extensibility
+
+MCP joins the existing transport matrix:
+
+| Transport | Mechanism | Added by |
+|-----------|-----------|----------|
+| RestTransport | HTTP | Core |
+| SocketTransport | Unix socket | Core |
+| FileTransport | JSON heartbeat | Core |
+| PipeTransport | stdin/stdout JSONL | Core |
+| CliTransport | Command + exit code | Core |
+| **McpTransport** | **MCP protocol** | **This design** |
+| *Custom* | *Pisces/Hy eval* | *Runtime* |
+
+Any new transport added via Pisces/Hy at runtime automatically becomes
+available to all managed daemons — the herd manager propagates it.
+
+--mimepack-dc1
+Content-Disposition: attachment; filename="DESIGN.md"
+Content-Type: text/markdown; charset=utf-8
+
+# HearthPhoenix — Consolidated Design Overview
+
+**Status:** Current (consolidates the design folder as of 2026-06)
+**Audience:** Engineers new to the project. Read this first; follow links for depth.
+
+---
+
+## 1. Purpose
+
+HearthPhoenix is a **supervisor/worker harness with pluggable transports and
+transactional hotswap**. It lets you update a running Python process without
+downtime: the supervisor swaps in a new worker version, health-checks it, and
+automatically rolls back to the last-known-good snapshot on failure. It also
+**wraps external daemons you cannot modify**, exposing them simultaneously
+through HTTP, socket, CLI, and pipe frontends with protocol translation to the
+daemon's single native backend protocol.
+
+Core pattern:
+
+- **Supervisor** — immortal parent process; no business logic.
+- **Worker** — disposable child subprocess; all business logic.
+- **Transport** — pluggable supervisor↔worker channel (REST, Unix socket,
+  file heartbeat, pipe, CLI).
+- **SnapshotManager** — immutable versioned backups with a `.safe` pointer;
+  rollback always works.
+- **Contracts** — opt-in runtime guarantees (`GUARANTEED` vs `BEST_EFFORT` vs
+  `NOT_SUPPORTED`) per operation.
+- **DaemonWrapper** — the wrapping/translation layer for external daemons
+  (the `hearthphoenix/wrappers/` subpackage).
+
+Zero runtime dependencies: everything is stdlib (`urllib`, `socket`,
+`subprocess`, `json`).
+
+## 2. Architecture
+
+Two sibling subsystems share the same lifecycle/health/snapshot core:
+
+```
+Supervisor path (own workers):            Wrapper path (external daemons):
+  Supervisor.wrap_worker("./worker.py")     Supervisor.wrap_daemon(cmd, backend=, frontends=)
+  Supervisor ── Transport ── Worker         DaemonWrapper
+                                              ├── InterfaceRegistry (toggle frontends)
+                                              ├── TranslationEngine (route + translate)
+                                              │     frontends ──► backend adapter ──► daemon
+                                              └── FileHealthMonitor (heartbeat file, advisory)
+```
+
+Shared core modules: `lifecycle.py` (spawn/kill/health-check),
+`snapshot.py`, `health.py`, `contracts.py`, `guarantees.py`,
+`capabilities.py`, `logging_config.py`.
+
+### Wrapping layer (implemented — `hearthphoenix/wrappers/`)
+
+Designed in `interface-translation-design.md` (Draft v2, the authoritative
+structural design) and built via `interface-translation-taskdag.md`:
+
+- **Canonical `Message`** dataclass (`action`, `payload`, `metadata`,
+  `version`) — every adapter converts to/from `Message`, avoiding N×M
+  protocol-pair translation code. Errors are signaled via `action == "error"`
+  (there is no `error` field).
+- **`InterfaceAdapter` ABC** — bidirectional protocol endpoints
+  (FRONTEND / BACKEND / BIDIRECTIONAL) with `send(message, timeout)`.
+  Implementations: HTTP, socket, CLI, pipe.
+- **`TranslationEngine.route(source_adapter, message)`** — single enforcement
+  point for the 1 MB message-size limit; passthrough fast path when frontend
+  and backend share a protocol (skips the structural transform, never a
+  raw-bytes bypass).
+- **`InterfaceRegistry`** — register/enable/disable frontends at runtime.
+- **`FileHealthMonitor`** — deliberately *not* an adapter: a heartbeat file is
+  one-way observability, not a request channel.
+- **Health aggregation policy:** backend health is canonical for the state
+  machine; frontend and file-monitor health are advisory only.
+
+## 3. Key Design Decisions and Rationale
+
+| Decision | Rationale |
+|----------|-----------|
+| Canonical `Message` between all adapters | N+N conversions instead of N×M translation pairs |
+| Passthrough = "skip structural transform" | Honest fit with `send(Message) -> Message`; no raw-bytes special path |
+| Heartbeat file is a monitor, not an adapter | It cannot carry requests; modeling it as a frontend was incoherent |
+| Backend health canonical, frontends advisory | A flaky frontend must not falsely degrade the whole wrapper |
+| Backpressure as a contract precondition, not a queue | The synchronous adapter path has no response correlation; an over-capacity adapter rejects via failed precondition (supersedes the §6.5 drop-oldest `BoundedQueue` policy on the sync path) |
+| Translation transforms gated by contracts | A Turing-complete transform evaluator on the message path is arbitrary code; a DbC postcondition + timeout rejects bad output |
+| Compile-and-cache transforms by content hash | Never re-parse s-exprs per message; FHI-style content addressing |
+| Separate `wrap_worker()` / `wrap_daemon()` | Unambiguous return types; `Supervisor.wrap()` deprecated |
+| Contracts opt-in, runtime-only | Undeclared workers still work, just at `BEST_EFFORT`/`NOT_SUPPORTED` |
+| Zero runtime dependencies | Stdlib-only transports keep the harness embeddable anywhere |
+
+## 4. The Translation Seam (current frontier)
+
+The original v2 design's `MessageTranslator` wire round-trip
+(`from_message()` → `to_message()`) was scaffolding that duplicated adapter
+serialization and crashed on mismatched pairs. It was removed.
+`adaptive-translation-contracts-design.md` **supersedes design §3.3 for the
+translation concern only** (the adapter/registry/wrapper structure stands)
+and proposes:
+
+1. **I/O contracts (validation):** each adapter declares the `Message` shape
+   it accepts/emits via the existing DbC machinery. Contracts validate, never
+   transform.
+2. **Transforms (adaptation):** `Message → Message` mappings per
+   `(src_protocol, backend_protocol)` pair, expressed as **s-expressions
+   evaluated by pisces**, drawn from a prebuilt stdlib (rename-field,
+   coerce-types, wrap/unwrap-envelope, ...), compiled once and cached by
+   content hash, and **contract-gated**: transform output must satisfy the
+   backend's inbound contract or it is rejected.
+
+Staged build order (do not build all at once):
+
+1. ✅ Callable seam — `translate()` applies a registered Python callable,
+   identity otherwise (in code).
+2. pisces eval + content-addressed cache.
+3. Transform stdlib + per-adapter I/O contracts + output gating.
+4. Suggestion/inference of transform compositions (last; needs the stdlib
+   and real mismatches to exist first).
+
+## 5. Current Status per Subsystem
+
+| Subsystem | Status |
+|-----------|--------|
+| Supervisor / worker / transports / snapshots | ✅ Implemented, tested |
+| Contract system (per-operation guarantee matrix, Phase 2) | ✅ Implemented (`contracts.py`, `guarantees.py`, `capabilities.py`); see `PHASE2_CHECKLIST.md`, `dag.json` |
+| Wrappers subpackage (adapters, registry, engine, monitor) | ✅ Implemented; 206 unit tests pass |
+| Translation seam stage 1 (callable transform registry) | ✅ In code |
+| Translation stages 2–4 (pisces transforms, stdlib, contracts, inference) | 📝 Design only |
+| MCP transport + herd manager | 📝 Design only |
+| `CliAdapter` frontend mode | ❌ `NOT_IMPLEMENTED` placeholder (backend mode works) |
+| `HttpAdapter` threading | ⚠️ Uses `HTTPServer`, not `ThreadingHTTPServer` per design — serializes concurrent HTTP requests |
+| `tests/integration/test_stress.py::test_stress_rapid_updates` | ❌ Known hang (unbounded worker-restart loop) — needs a focused fix |
+| `readme-docs/` API docs | ⚠️ Several documented signatures diverge from code (code is source of truth); itemized in `adaptive-translation-contracts-design.md` §10 |
+
+## 6. Future Direction: MCP Transport + Herd Manager (exploratory)
+
+`mcp-transport-and-herd-manager.md` sketches MCP as a sixth transport: every
+supervised daemon exposes an MCP server whose tool list regenerates from the
+worker's actual interface on every hotswap (self-extending tool surface), and
+a **herd manager** — a hearthphoenix instance supervising other hearthphoenix
+instances — provides fleet-level MCP operations (bulk lifecycle, filtered
+status, routed tool calls) and recurses (clusters of clusters). Integrates
+with Xylem (`xylem-dm --supervised`). Design only; nothing implemented.
+
+## 7. Document Map
+
+| Document | Role | Status |
+|----------|------|--------|
+| `interface-translation-design.md` | Structural design of the wrappers subpackage (Draft v2) | Current for structure; §3.3 translation semantics superseded |
+| `interface-translation-taskdag.md` | Machine-executable build DAG for the wrappers subpackage | Historical build artifact; build executed with noted deviations |
+| `adaptive-translation-contracts-design.md` | Contracts + JIT s-expr transforms for the translation seam | Current proposal; stage 1 in code, stages 2–4 pending |
+| `mcp-transport-and-herd-manager.md` | MCP transport, live schema regen, herd manager | Exploratory |
+| Repo root: `PLAN.md`, `PHASE2_CHECKLIST.md`, `dag.json`, `AGENTS.md`, `NOTES/` | Rebuild plan, Phase 2 contract work, agent guide | Reference |
+
+--mimepack-dc1--

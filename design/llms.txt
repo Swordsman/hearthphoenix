@@ -1,0 +1,30 @@
+# hearthphoenix
+
+> Supervisor/worker harness with pluggable transports and transactional hotswap: an immortal supervisor updates a running Python worker without downtime, auto-rolling back to a last-known-good snapshot on failed health checks. It also wraps unmodifiable external daemons, exposing them simultaneously over HTTP/socket/CLI/pipe frontends with translation to the daemon's single native protocol.
+
+## Core Design Concepts
+
+- **Supervisor/worker split**: immortal parent with no business logic; disposable child subprocess holds all logic. Hotswap = kill old → start new → health-verify → promote or revert.
+- **SnapshotManager**: immutable versioned backups with a `.safe` pointer; rollback is always `GUARANTEED`.
+- **Canonical `Message`**: every adapter converts to/from one dataclass (`action`, `payload`, `metadata`, `version`), giving N+N conversions instead of N×M protocol pairs; errors signaled via `action == "error"`.
+- **Passthrough = skip structural transform, not raw bytes**: same-protocol frontend/backend pairs skip the transform step but never bypass the `Message` type boundary.
+- **Health policy**: backend adapter health is canonical for the state machine; frontend adapters and the `FileHealthMonitor` (heartbeat file, deliberately not an adapter) are advisory only.
+- **Per-operation guarantee matrix**: opt-in runtime contracts classify each operation (start/stop/hotswap/...) as `GUARANTEED`, `BEST_EFFORT`, or `NOT_SUPPORTED`; undeclared workers still run, just downgraded.
+- **Contract-gated JIT transforms (frontier)**: protocol translation as pisces s-expr transforms from a prebuilt stdlib, compiled once and cached by content hash, with a DbC postcondition + timeout rejecting any bad transform output; backpressure becomes an adapter precondition rather than a drop-oldest queue.
+- **Zero runtime dependencies**: all transports/adapters are stdlib-only.
+
+## Documents
+
+- `DESIGN.md`: consolidated current overview of purpose, architecture, decisions, and per-subsystem status; current.
+- `interface-translation-design.md`: structural design (Draft v2) of the `wrappers` subpackage (adapters, registry, engine, monitor); current for structure, §3.3 translation semantics superseded.
+- `interface-translation-taskdag.md`: machine-executable build DAG for the wrappers subpackage; historical build artifact (build executed, minor deviations noted in DESIGN.md).
+- `adaptive-translation-contracts-design.md`: I/O contracts + JIT s-expr transform design for the translation seam; current proposal — stage 1 (callable seam) in code, stages 2–4 pending.
+- `mcp-transport-and-herd-manager.md`: MCP as a transport with live tool-schema regeneration on hotswap, plus a recursive fleet-level herd manager; exploratory.
+
+## Open Questions / Unresolved
+
+- Contract predicate language: pisces s-exprs or plain Python callables?
+- Where adapter I/O contracts live: on the adapter class or in the registry?
+- Transform composition order / conflict resolution when multiple stdlib transforms apply; cache invalidation under stdlib version drift.
+- Transform suggestion engine: heuristic matching vs. model-assisted inference.
+- Known defects: `CliAdapter` frontend mode unimplemented; `HttpAdapter` uses non-threading `HTTPServer`; `test_stress_rapid_updates` hangs; `readme-docs/` API signatures diverge from code.

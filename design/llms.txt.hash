@@ -1,0 +1,7 @@
+{
+  "format": "ds-design-overview/1",
+  "source_manifest_sha256": "e1aabc3bf150a5bc63d999eaf60a1be8d4df3820c8a8e24e90d193e576b08799",
+  "source_pack": "design-docs.mimepack.txt",
+  "generated_at": "2026-06-12T07:20:32Z",
+  "generator": "claude-code (manual)"
+}
