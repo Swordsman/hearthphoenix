@@ -1,5 +1,13 @@
 # HearthPhoenix Rebuild Plan
 
+> **Status (2026-07-20): implemented.** Phases 1-3 exist in code with a
+> green 260-test unit suite (contracts, guarantees, snapshot/lifecycle,
+> all five transports, supervisor, wrappers). Open question 2
+> (meta-supervisor / self-hotswap) is answered by the bootstrap
+> subreaper (`hearthphoenix/bootstrap.py` + fleet layer). This file is
+> kept as the original design record; for live state see
+> `design/fable-session-handoff-2026-07-20.md` and AGENTS.md.
+
 ## Goal
 Rebuild HearthPhoenix as a production-grade, contract-driven **supervisor/worker harness** with pluggable transports and full hotswap capability.
 

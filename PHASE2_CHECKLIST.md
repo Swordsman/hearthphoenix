@@ -1,5 +1,13 @@
 # HearthPhoenix Phase 2 — Contract System Implementation Checklist
 
+> **Status (2026-07-20): complete.** Everything below is implemented —
+> guarantees.py (per-operation matrix), contracts.py (WorkerContract +
+> @contract), capabilities.py (AST detection), supervisor integration,
+> and the test list is covered by tests/test_contracts.py and
+> tests/test_guarantees.py (see test_worker_contract_declaration,
+> test_verifier_discovers_and_verifies_contracts, downgrade cases).
+> Kept as the original spec record.
+
 > Derived from the full design doc at `~/.kimi/plans/hourman-daken-blade.md`
 
 ## Core Goal
