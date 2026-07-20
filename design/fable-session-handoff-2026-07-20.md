@@ -72,10 +72,18 @@
    `from __future__ import annotations` workers resolve), plus
    schema_fingerprint() to detect interface changes across hotswaps.
    No MCP SDK dependency. 7 tests in tests/test_mcp_schema.py.
-   Remaining: wire into an actual MCP server transport (regenerate on
-   hotswap, notify tool-list change when fingerprint differs); then the
-   herd manager = an MCP server over FleetManager (fleet.py already
-   provides list/status filters/bulk lifecycle as methods).
+   Single-daemon MCP server DONE: `hearthphoenix/mcp_server.py` —
+   stdio MCP server (newline-delimited JSON-RPC 2.0, pure stdlib):
+   initialize (listChanged capability), tools/list regenerated per
+   request from the live worker object (hotswap a new worker onto
+   .worker and the next tools/list reflects it), tools/call with worker
+   exceptions as isError tool results, private/unknown tool rejection.
+   CLI: `python -m hearthphoenix.mcp_server MODULE:CLASS`. 10 tests.
+   Remaining: herd manager = McpWorkerServer(FleetManager(root)) works
+   in principle TODAY (fleet methods become tools) — verify tool
+   schemas for its dict returns are acceptable, add status-filter
+   convenience methods if wanted; emit notifications/tools/list_changed
+   from the supervisor's hotswap path when schema_fingerprint changes.
 
 4. **Housekeeping:** PLAN.md phases 1-3 largely exist in code; reconcile
    PLAN.md / PHASE2_CHECKLIST.md against reality (checklist's contract
