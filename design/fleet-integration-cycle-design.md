@@ -1,0 +1,329 @@
+# Fleet Integration Cycle — Design Spec
+
+Date: 2026-07-20
+Status: DESIGN COMPLETE — source of truth for this cycle's DAG (`design/fleet-integration-cycle-dag.json`)
+Predecessors: `design/fable-session-handoff-2026-07-20.md`, `design/bootstrap-subreaper-design.md`, `design/mcp-transport-and-herd-manager.md`, `design/adaptive-translation-contracts-design.md`
+
+## 1. Overview and goals
+
+This cycle completes the integration of the bootstrap/fleet stack (built last cycle) with the
+Supervisor (built in Phase 4), adds health-check-driven restart, packages a unified CLI, finishes
+the herd-manager polish items, and implements the per-adapter I/O contract layer for adaptive
+translation (stage-3 validation half). It resolves the handoff's central open question — how
+Supervisor relates to bootstrap — with a **policy/mechanism split** rather than a refactor or a
+plain nesting.
+
+Everything here targets Linux, pure stdlib, zero runtime dependencies (pisces remains a lazy
+optional import for s-expr features only).
+
+### Corrections to the handoff's remaining-work list (verified against code)
+
+- A fleet CLI already exists: `python -m hearthphoenix.fleet --root DIR {launch|status|restart|stop|stop-all|list}` (`fleet.py:112`). What is missing is packaging (no `console_scripts`, no `__main__.py`) and the unified `hearthphoenix` command.
+- Reaped-child reporting to fleet status is already done (`fleet.py:92` reads `reaped` from the bootstrap state file).
+- Health-check-driven restart is genuinely net-new: `health.py` has `HealthCheck`/`HealthResult`/`HealthStatus`/`CrashLoopDetector`, but nothing composes a health loop with `fleet.restart()`.
+
+## 2. Core architecture decision: policy/mechanism split ("path 3")
+
+### The problem
+
+Supervisor and Bootstrap are two independent restart engines that both own a child and respawn it
+on death. Supervisor's value is **policy**: crash-loop detection, rollback-to-`.safe`, transactional
+hotswap (`update()`), escalation to `unrecoverable`, contract verification. Bootstrap's value is
+**mechanism**: `PR_SET_CHILD_SUBREAPER` tree survival, spawn/kill/reap, stable on-disk identity,
+FIFO command channel. Composing them naively creates dual restart-authority over one process
+(both respawn it on death). Refactoring Supervisor to speak BootstrapHandle natively rebuilds its
+transactional core as async FIFO calls — high risk, low value.
+
+### The decision
+
+**Bootstrap becomes pure mechanism when asked; Supervisor stays pure policy; they meet at the
+existing `WorkerLifecycle` injection seam.** Three pieces:
+
+1. **Hold mode.** `Bootstrap` gains a respawn policy: `--respawn {auto,hold}` (default `auto`,
+   today's behavior). In `hold` mode, on daemon death the bootstrap records the exit in the state
+   file (`status: "held-dead"`, `held_exit: {...}`) and waits for FIFO commands. It decides
+   nothing.
+2. **`BootstrapLifecycle`** (new class in `hearthphoenix/bootstrap_lifecycle.py`) implements the
+   `WorkerLifecycle` interface (`lifecycle.py:34` — `spawn(cmd, config) -> Popen-like`, plus
+   `rollback_and_restart(...)`). Its `spawn()` launches — or **adopts** (see §2.3) — a hold-mode
+   bootstrap and returns a **`BootstrapProcessProxy`**: a Popen-shaped object backed by the state
+   file and `procid`. `.poll()` reports the *daemon's* liveness (returns the held exit code when
+   dead), `.pid` is the daemon pid, `.terminate()`/`.kill()` map to FIFO `stop` (graceful /
+   immediate), respawn maps to FIFO `spawn`. **Supervisor's code does not change.** Its 1s monitor
+   tick polls the proxy exactly as it polls a Popen today.
+   - The exact Popen surface Supervisor and lifecycle helpers touch must be enumerated from
+     `supervisor.py`/`lifecycle.py` during implementation and captured as a contract test asserting
+     the proxy implements precisely that surface (expected: `poll()`, `pid`, `returncode`,
+     `terminate()`, `kill()`, `wait(timeout)`; verify, don't assume). Supervisor never reads the
+     worker's stdout/stderr pipes (transports are separate channels); if that expectation is
+     falsified during enumeration, escalate to renegotiation — do not widen the proxy silently.
+3. **Adoption protocol.** On `BootstrapLifecycle.spawn()`:
+   - state file shows bootstrap alive + daemon running + procid matches → attach
+     (`BootstrapHandle.attach`), return proxy at current generation. No process is spawned.
+   - bootstrap alive + daemon held-dead → send FIFO `spawn`, wait for a new generation, return proxy.
+   - bootstrap dead → kill any orphaned daemon process group via the `pgid` recorded in the state
+     file (SIGTERM, escalate SIGKILL), then launch a fresh bootstrap, return proxy.
+   All transitions are logged at INFO.
+
+### Single-restart-authority invariant (normative)
+
+Every process has exactly one restart-authority: the bootstrap owns its daemon **only in `auto`
+mode**; in `hold` mode the attached Supervisor owns the daemon's restart decisions; a Supervisor
+process running as a fleet service is owned by *its* (auto-mode) bootstrap; the fleet/health layer
+owns command **issuance** only, never direct respawn. Authorities form a chain, never siblings over
+the same process.
+
+### Reconcile-on-connect principle (normative)
+
+Every layer, on start, on reconnect, and on every poll tick, derives decisions from **observed
+current state** (state file + procid + generation), never from cached assumptions. Every mutating
+FIFO command that could act on the wrong incarnation carries a CAS guard (`expect_generation`,
+§4.2). This one rule yields adoption, CAS restart, and crash-transparent managers as consequences,
+not special cases.
+
+### Death matrix (normative behavior)
+
+| Failure | Required outcome |
+|---|---|
+| Worker (daemon) dies, Supervisor alive | Bootstrap (hold) records `held-dead`; Supervisor observes via proxy next tick; Supervisor's existing crash-loop/rollback policy decides; respawn happens via FIFO `spawn`. |
+| Supervisor dies, worker alive | Worker unaffected (bootstrap owns it). Supervisor's own auto-mode bootstrap respawns Supervisor; new Supervisor adopts the live worker (attach path). Zero worker downtime. |
+| Both die | Supervisor respawns, adoption finds `held-dead`, cold-starts per Supervisor policy. |
+| Worker's bootstrap dies | Supervisor detects via `bootstrap_alive()` on tick; lifecycle relaunches bootstrap after killing the orphaned worker's process group via recorded `pgid`; Supervisor treats it as a worker crash (policy applies). |
+
+### Plain nesting still supported
+
+Arbitrary daemons (no hotswap needs) keep running directly under auto-mode bootstraps as fleet
+services — the pattern is documented as the official answer to PLAN.md open question 2
+("grandparent hotswap"). The Supervisor refactor (option B) is explicitly rejected.
+
+## 3. Concurrency hardening (required under any path)
+
+1. **Process-group containment.** Bootstrap spawns the daemon in its own process group
+   (`os.setsid` in the child, or `start_new_session=True`). The state file records `pgid`. On
+   `stop`, on commanded `restart`, and **before any auto-respawn**, the bootstrap kills the
+   daemon's process group: SIGTERM to the group, `graceful_timeout` wait, SIGKILL to the group.
+   Invariant: **at most one daemon process-tree per bootstrap, ever.** A cycled daemon cannot leak
+   grandchildren.
+2. **Generation counter + CAS restart.** The state file gains `generation` (int, starts 1,
+   increments on every daemon spawn). `restart` and `stop` FIFO commands accept optional
+   `"expect_generation": N`; the bootstrap silently no-ops (and logs at INFO) if the current
+   generation differs. Health loop and self-restart always send the guard. Eliminates the
+   health-vs-auto-respawn TOCTOU and self-restart racing its own successor.
+3. **Launch mutual exclusion.** `FleetManager.launch()` creates the service directory atomically
+   (`os.mkdir` on the service dir itself as the lock — EEXIST with a live bootstrap → error;
+   EEXIST with a dead bootstrap → reconcile/cleanup path). Two concurrent launches of the same
+   name cannot both proceed.
+4. **PIPE_BUF convention.** FIFO commands are newline-delimited JSON and MUST be < 4096 bytes
+   (POSIX `PIPE_BUF`) so concurrent writers (CLI, health loop, self-restarting daemon) get atomic
+   writes. Bootstrap logs and discards any oversized/unparseable line.
+
+## 4. Component specifications
+
+### 4.1 Bootstrap changes (`hearthphoenix/bootstrap.py`)
+
+- New CLI flag `--respawn {auto,hold}` (default `auto`); constructor param `respawn: str`.
+- Spawn daemon in its own process group; record `pgid`.
+- Group-kill semantics per §3.1.
+- State file schema (atomic write, temp+rename, unchanged mechanism) becomes:
+
+```json
+{
+  "status": "running" | "held-dead" | "stopped",
+  "daemon": {"pid": int, "pgid": int, "start_jiffies": int, "generation": int},
+  "respawn": "auto" | "hold",
+  "restarts": int,
+  "reaped": [...],
+  "held_exit": {"code": int|null, "signal": int|null, "at": float} | null
+}
+```
+
+  Existing readers (`fleet.status`, `BootstrapHandle`) are updated in the same change; the schema
+  change is internal to this repo (no external consumers yet), so no back-compat shim.
+- **Env injection (self-restart enablement):** the daemon is spawned with
+  `HEARTPHOENIX_BOOTSTRAP_FIFO` and `HEARTPHOENIX_BOOTSTRAP_STATE` set to the bootstrap's FIFO and
+  state-file paths. A daemon requests its own restart by writing
+  `{"cmd": "restart", "expect_generation": <its own generation>}` to the FIFO. Its generation is
+  readable from the state file. This is the piscesdb-shaped canonical use case.
+- FIFO commands: `restart`, `stop`, `spawn` (existing), all gaining optional `expect_generation`.
+  Oversized/malformed lines logged and discarded (§3.4).
+
+### 4.2 BootstrapHandle / procid (`bootstrap_handle.py`)
+
+- `launch()` gains `respawn="auto"` passthrough.
+- New: `generation() -> int`, and `restart(...)`/`stop(...)` gain optional
+  `expect_generation: int | None`.
+- Existing `attach`, `daemon_alive` (procid-checked), `wait_for_daemon` unchanged.
+
+### 4.3 BootstrapLifecycle + proxy (new `hearthphoenix/bootstrap_lifecycle.py`)
+
+- `class BootstrapProcessProxy`: Popen-shaped per §2.2. `.poll()` reads state file; returns `None`
+  while daemon procid is live, else the held/last exit code (negative signal number mimicking
+  Popen convention). `.terminate()` → FIFO stop with `expect_generation`; `.kill()` → same with
+  immediate escalation; `.wait(timeout)` polls.
+- `class BootstrapLifecycle(WorkerLifecycle)`: constructor takes `run_dir`, `graceful_timeout`;
+  `spawn(cmd, config)` implements the adoption protocol (§2.3) with hold-mode bootstraps;
+  implements `rollback_and_restart` by delegating file operations to the existing lifecycle logic
+  and cycling via FIFO.
+- Contract test: enumerate the exact Popen surface used by `supervisor.py`/`lifecycle.py` and
+  assert the proxy provides it (§2.2).
+- Usable via `Supervisor(..., lifecycle=BootstrapLifecycle(run_dir))` and via `reconfigure()`.
+
+### 4.4 FleetManager (`fleet.py`)
+
+- Launch mutex (§3.3).
+- `launch()` gains `group: str | None = None`, `priority: int = 0`, `respawn: str = "auto"`,
+  `health: dict | None = None` (declarative probe spec, §4.5); writes `meta.json` in the service
+  dir: `{"group": ..., "priority": ..., "health": ...}`.
+- New public methods (auto-exposed as MCP herd tools via `mcp_schema.generate_tools`):
+  - `status_running()`, `status_stopped()`, `status_error()`, `status_degraded()` — filtered
+    `status_all()` views per the status model (§6 conventions).
+  - `shutdown(timeout=15.0)` — ordered shutdown: ascending priority order (priority 0 stops
+    first; higher = more foundational = stops last); within a tier, sequential by service name
+    (determinism over speed; parallel tiers out of scope).
+  - `health_all()` — aggregate latest health results (reads per-service `health.json`, §4.5).
+
+### 4.5 Fleet health loop (new `hearthphoenix/fleet_health.py`)
+
+- `class FleetHealthLoop`: composes `FleetManager` with per-service checks. Runs as a blocking
+  loop (`run()`) with a `stop()` for tests; the CLI runs it in the foreground
+  (`hearthphoenix fleet watch`).
+- **Check sources, in precedence order:** (1) programmatic — `register(name, check)` where
+  `check` is a `hearthphoenix.health.HealthCheck` or any `() -> HealthResult` callable;
+  (2) declarative — the `health` spec in the service's `meta.json`; (3) default — pid-alive.
+- **Declarative probe types** (the full set for this cycle):
+  - `{"type": "pid"}` — healthy iff `daemon_alive()` (procid-checked). Default when no spec.
+  - `{"type": "heartbeat-file", "path": str, "max_age": float}` — healthy iff file mtime is
+    within `max_age` seconds.
+  - `{"type": "cmd", "argv": [str, ...], "timeout": float}` — healthy iff the command exits 0
+    within timeout. Probe commands also receive `HEARTPHOENIX_BOOTSTRAP_STATE` in env.
+- **Policy defaults** (constructor params, these exact values): `interval=10.0` s;
+  `unhealthy_threshold=3` consecutive failures → restart (CAS-guarded, `expect_generation`);
+  `grace=30.0` s after any observed generation change before checks resume for that service;
+  crash-loop protection reuses `CrashLoopDetector` with `crash_threshold=3`,
+  `crash_window=600.0` s → the service is marked **degraded**: auto-restart stops, status shows
+  `degraded`, and only a manual restart (which resets the detector) re-enables it.
+- Writes per-service `health.json` (atomic) in the service dir:
+  `{"status": "healthy"|"unhealthy"|"degraded", "consecutive_failures": int, "last_check": float,
+  "generation": int}`. `status_*`/`health_all` read it; absence = not watched.
+
+### 4.6 Unified CLI (new `hearthphoenix/cli.py`, `hearthphoenix/__main__.py`)
+
+- `pyproject.toml` gains `[project.scripts] hearthphoenix = "hearthphoenix.cli:main"`;
+  `__main__.py` makes `python -m hearthphoenix` equivalent.
+- Thin argparse dispatcher; zero new logic, delegates to existing `main()`s:
+  - `hearthphoenix fleet ...` → `fleet.main` (extended with `launch --group --priority --respawn
+    --health-json`, plus new subcommands `shutdown`, `status-running|stopped|error|degraded`,
+    and `watch [--interval N]` → `FleetHealthLoop`).
+  - `hearthphoenix bootstrap <name> --root DIR [--respawn M] -- CMD...` → sugar for
+    `fleet launch` (realizes the design doc's `hearthphoenix bootstrap <service>` spelling); raw
+    mode (`--fifo/--state -- CMD`) still available and delegates to `bootstrap.main`.
+  - `hearthphoenix mcp MODULE:CLASS` → `mcp_server.main`.
+  - `hearthphoenix herd --root DIR` → `McpWorkerServer(FleetManager(root)).serve()` on stdio —
+    the herd manager becomes launchable as a real MCP server.
+- Exit codes: 0 success, 1 operational failure, 2 usage error (argparse default).
+
+### 4.7 Adaptive-translation per-adapter I/O contracts (stage-3 validation half)
+
+- **Predicate language decision (closes handoff open question 1): plain Python callables** through
+  the existing DbC machinery. No new predicate DSL. S-expr-defined predicates remain future
+  pisces-optional work (stage-4 territory).
+- Public API (in the wrappers/translation layer, exact hook point enumerated from
+  `MessageTranslator.translate()` where `register_sexpr_transform` already integrates):
+  - `register_io_contract(adapter: str, direction: "inbound"|"outbound", predicate, name=None)` —
+    predicate is `(message: dict) -> bool` (False or raise = violation).
+  - Enforcement: inbound contracts run before transforms, outbound after transforms, inside
+    `translate()`. Violations raise the existing contract-violation error type with adapter name,
+    direction, predicate name, and the offending message summary.
+  - Honors `HEARTPHOENIX_CONTRACTS=off` (global kill switch, consistent with existing DbC).
+- The `lift-http-path-to-action` / `coerce-types` stdlib entries stay **deferred** until a real
+  protocol pair needs them (per handoff author's own guidance); stage 4 (suggestion engine)
+  remains out of scope.
+
+### 4.8 Self-restart e2e (piscesdb-shaped canonical consumer)
+
+- Example under `examples/`: a daemon that, on a trigger (e.g. receiving a line on stdin or a
+  marker file appearing), reads `HEARTPHOENIX_BOOTSTRAP_FIFO`/generation and requests its own
+  restart with the CAS guard.
+- Integration test: daemon under auto-mode bootstrap requests self-restart → new generation
+  observed, old process group fully gone, tree intact, `restarts` incremented, reaped recorded.
+
+### 4.9 Docs reconciliation
+
+- `AGENTS.md`: fix stale phase status ("middle of Phase 2" → phases 1–3 done + this cycle),
+  regenerate the module inventory (add `bootstrap.py`, `bootstrap_handle.py`, `fleet.py`,
+  `procid.py`, `mcp_schema.py`, `mcp_server.py`, and this cycle's new modules), regenerate the
+  `design/` doc list, document new env vars (§6) and the unified CLI, document the
+  single-restart-authority and reconcile-on-connect principles.
+- `PLAN.md`: note open question 2 as closed by hold-mode/adoption (this spec).
+- `design/bootstrap-subreaper-design.md`: short addendum pointing here for hold mode, pgroup
+  containment, generation/CAS, env injection.
+
+## 5. Testing strategy
+
+Conventions: pytest; fast unit tests by default; `slow` marker for timing-dependent tests;
+process-spawning end-to-end tests under `tests/integration/`. No new markers.
+
+Required coverage (beyond per-module unit tests):
+1. **Proxy contract test** — enumerated Popen surface (§4.3).
+2. **Adoption matrix** — each row of the death matrix (§2) as an integration test; the
+   supervisor-death row asserts zero worker downtime (worker pid unchanged across supervisor
+   restart) and the both-die row asserts cold start.
+3. **Exactly-one-worker** — kill the Supervisor process mid-`update()` under a bootstrap; assert
+   exactly one worker process (group) exists after recovery.
+4. **CAS restart** — stale `expect_generation` no-ops; current generation restarts.
+5. **Group containment** — daemon spawns a grandchild; restart/stop leaves no survivors from the
+   old group.
+6. **Health loop** — probe types (pid/heartbeat-file/cmd); threshold → restart; flapping service
+   → degraded after 3 restarts in window; manual restart re-arms; grace period respected
+   (unit-testable with short intervals + `slow` marker where real sleeps are unavoidable).
+7. **Launch mutex** — concurrent duplicate launches: one wins, one errors.
+8. **Ordered shutdown** — mixed priorities stop in ascending order.
+9. **CLI smoke** — `hearthphoenix fleet launch/status/watch`, `herd` handshake over stdio
+   (subprocess-driven, integration).
+10. **I/O contracts** — inbound/outbound violation raises with context; `HEARTPHOENIX_CONTRACTS=off`
+    disables; sexpr-transform interplay (contracts gate transform output) when pisces present.
+11. **Self-restart e2e** (§4.8).
+
+Full suite (`python -m pytest tests/`) must be green at cycle end, including integration.
+
+## 6. Semantic conventions (authoritative; all work orders reference this section)
+
+- **Env-var prefix is `HEARTPHOENIX_`** — no TH; matches the existing quirk
+  (`HEARTPHOENIX_CONTRACTS` etc.). New: `HEARTPHOENIX_BOOTSTRAP_FIFO`,
+  `HEARTPHOENIX_BOOTSTRAP_STATE`.
+- **Timeouts/intervals**: float seconds, everywhere.
+- **Generation**: int, starts at 1 for the first daemon spawn of a bootstrap's life, +1 per spawn.
+  Never resets while the bootstrap lives. CAS guards compare equality.
+- **Priority**: int, default 0. Shutdown order is **ascending** (0 stops first); **higher priority
+  = more foundational = stops last**. Start order (future) would be the reverse.
+- **Service status model**: `running` = bootstrap alive ∧ daemon alive ∧ not degraded; `error` =
+  bootstrap alive ∧ daemon dead/held; `degraded` = health loop gave up (crash-loop);
+  `stopped` = no live bootstrap. `daemon_alive` is always procid-checked (PID reuse never counts
+  as alive).
+- **FIFO protocol**: newline-delimited JSON objects, UTF-8, each line < 4096 bytes (`PIPE_BUF`);
+  writers open write-only, non-transactionally; unknown fields ignored; malformed lines discarded
+  with a log.
+- **Exit codes in proxy `.poll()`**: Popen convention — nonnegative = exit code, negative =
+  -signal.
+- **State/meta/health JSON files**: always written atomically (temp file + `os.rename` in the same
+  directory).
+- **"Healthy"**: the probe's definition only (exit 0 / fresh mtime / procid-alive);
+  `HealthStatus` enum from `health.py` is the canonical vocabulary.
+- Platform: Linux is the supported target (subreaper, `/proc` jiffies); non-Linux behavior is
+  best-effort, unchanged from existing code.
+
+## 7. Out of scope (explicit)
+
+- Supervisor internal refactor (option B) — rejected, not deferred.
+- Stage 4 suggestion engine; `lift-http-path-to-action`/`coerce-types` stdlib entries.
+- Multi-daemon MCP routing/namespacing; xylem integration; cross-repo piscesdb changes.
+- `Supervisor.update()` → `McpWorkerServer.swap_worker` wiring (needs a production MCP-transport
+  worker first).
+- Parallel-within-tier shutdown; service start-ordering.
+- Windows/macOS support beyond existing best-effort.
+
+## 8. Open questions
+
+None. All handoff open questions relevant to this cycle are closed by this spec (Supervisor×
+bootstrap relationship → §2; contract predicate language → §4.7; grandparent hotswap → §2 plain
+nesting + hold mode).
