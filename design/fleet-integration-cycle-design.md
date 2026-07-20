@@ -1,7 +1,9 @@
 # Fleet Integration Cycle — Design Spec
 
 Date: 2026-07-20
-Status: DESIGN COMPLETE — source of truth for this cycle's DAG (`design/fleet-integration-cycle-dag.json`)
+Status: DESIGN COMPLETE — source of truth for this cycle's DAG (`design/fleet-integration-cycle-dag.json`).
+The DAG's metadata MUST record the git commit hash of this spec it was assembled/validated
+against (drift detection between spec and DAG).
 Predecessors: `design/fable-session-handoff-2026-07-20.md`, `design/bootstrap-subreaper-design.md`, `design/mcp-transport-and-herd-manager.md`, `design/adaptive-translation-contracts-design.md`
 
 ## 1. Overview and goals
@@ -370,6 +372,9 @@ New public API (`BootstrapLifecycle`, `BootstrapProcessProxy`, `FleetHealthLoop`
 convention.
 
 ### 4.9 Docs reconciliation
+
+(This chunk depends on all implementation chunks — it writes the final inventory and must run
+last; it must not be parallelized into documenting a stale snapshot.)
 
 - `AGENTS.md`: fix stale phase status ("middle of Phase 2" → phases 1–3 done + this cycle),
   regenerate the module inventory (add `bootstrap.py`, `bootstrap_handle.py`, `fleet.py`,
