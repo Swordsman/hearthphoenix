@@ -128,6 +128,14 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 
 ## 4. Component specifications
 
+### 4.0 Run-dir layout (one picture for all builders)
+
+Per-service run dir (0700): `fifo` (command channel), `state.json` (bootstrap-owned),
+`meta.json` (operator/launch-owned: group, priority, health spec), `health.json`
+(watch-loop-owned), `owner.lock` (policy-authority claim), `bootstrap.log` (bootstrap+daemon
+stdio). Fleet root additionally holds `watch.lock` (single-watcher claim). Writers never share a
+file; every file has exactly one writing component.
+
 ### 4.1 Bootstrap changes (`hearthphoenix/bootstrap.py`)
 
 - New CLI flag `--respawn {auto,hold}` (default `auto`); constructor param `respawn: str`.
@@ -249,6 +257,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 - **Single-watcher rule:** the loop claims `watch.lock` in the fleet root (procid-stamped,
   stale-claimable — the same lock helper as `owner.lock`); a second loop on the same root refuses
   to start. Two issuers of health restarts would be dual command authority.
+- The shared lock machinery lives in a new small module `hearthphoenix/lockfile.py`
+  (claim/release/stale-reclaim of a procid-stamped lock file) — one implementation for
+  `owner.lock` and `watch.lock`, not two.
 - **Check sources, in precedence order:** (1) programmatic — `register(name, check)` where
   `check` is a `hearthphoenix.health.HealthCheck` or any `() -> HealthResult` callable;
   (2) declarative — the `health` spec in the service's `meta.json`; (3) default — pid-alive.
@@ -322,7 +333,10 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   - `register_io_contract(adapter: str, direction: "inbound"|"outbound", predicate, name=None)` —
     predicate is `(message: dict) -> bool` (False or raise = violation). Multiple predicates per
     (adapter, direction) are allowed; all must pass; they run in registration order.
-    Re-registering an existing (adapter, direction, name) replaces that predicate.
+    Re-registering an existing (adapter, direction, name) replaces that predicate. Registry
+    scoping (global vs per-translator-instance) mirrors whatever scoping
+    `register_sexpr_transform` already uses — same pattern, confirmed during enumeration of the
+    `translate()` hook point.
   - Enforcement: inbound contracts run before transforms, outbound after transforms, inside
     `translate()`. Violations raise the existing contract-violation error type with adapter name,
     direction, predicate name, and the offending message summary.
@@ -399,6 +413,11 @@ Required coverage (beyond per-module unit tests):
     incarnation exited, Supervisor adopts the running new incarnation, exactly-one-worker holds.
 15. **Bootstrap SIGTERM** — TERM-ing the bootstrap stops the daemon group cleanly and records
     `stopped`; no strays.
+
+Blanket rule: **every normative rule in this spec** (command × state matrix, PIPE_BUF discard,
+reader robustness, reaped cap, stopped-vs-error status boundary, single-watcher lock, env
+fixity across respawns, grace-from-first-observation, generation pinning) **gets at least one
+direct unit test in its owning chunk**, in addition to the numbered scenarios above.
 
 Full suite (`python -m pytest tests/`) must be green at cycle end, including integration.
 
