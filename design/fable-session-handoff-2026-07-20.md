@@ -65,13 +65,17 @@
    Open question 1 (contract predicate language) still open.
 
 3. **MCP transport + herd manager**
-   (`design/mcp-transport-and-herd-manager.md`, ~2-3 days).
-   Per-daemon MCP server whose tool schema regenerates from the worker's
-   interface on hotswap; herd manager = a hearthphoenix instance supervising
-   other instances, itself an MCP server with fleet commands. Depends on 1
-   (bootstrap as the stable identity) and pairs with 2 (schema from
-   contracts). Suggested order: schema generation from worker interface →
-   single-daemon MCP server → herd manager fleet ops.
+   (`design/mcp-transport-and-herd-manager.md`).
+   Schema-generation core DONE: `hearthphoenix/mcp_schema.py` —
+   generate_tools(worker) walks the public callable interface into MCP
+   tool-definition dicts (name/docstring/type hints, get_type_hints so
+   `from __future__ import annotations` workers resolve), plus
+   schema_fingerprint() to detect interface changes across hotswaps.
+   No MCP SDK dependency. 7 tests in tests/test_mcp_schema.py.
+   Remaining: wire into an actual MCP server transport (regenerate on
+   hotswap, notify tool-list change when fingerprint differs); then the
+   herd manager = an MCP server over FleetManager (fleet.py already
+   provides list/status filters/bulk lifecycle as methods).
 
 4. **Housekeeping:** PLAN.md phases 1-3 largely exist in code; reconcile
    PLAN.md / PHASE2_CHECKLIST.md against reality (checklist's contract
