@@ -19,13 +19,16 @@
 
 ## Remaining work, in priority order
 
-1. **Wire bootstrap into Supervisor/fleet layer** (~2-4 h).
-   Design says: "hearthphoenix bootstrap <service>" as a generic primitive;
-   fleet manager tracks bootstraps, not daemons. Concretely:
-   - Add a `BootstrapTransport`-style handle in `supervisor.py` (or a
-     `FleetManager` class) that spawns `bootstrap.py` as the stable parent
-     and sends lifecycle commands through the FIFO instead of signaling the
-     daemon directly.
+1. **Wire bootstrap into Supervisor/fleet layer** — PARTIALLY DONE.
+   `hearthphoenix/bootstrap_handle.py` now provides the supervisor-side
+   client: `BootstrapHandle.launch()/attach()`, `restart()` (returns new
+   daemon pid), `stop()`, `spawn()`, `daemon_alive()`, `wait_for_daemon()`.
+   Exported from the package root; 6 tests in
+   tests/test_bootstrap_handle.py. Remaining for this item:
+   - Integrate into `supervisor.py`/fleet: on unhealthy health check, call
+     `handle.restart()` instead of signaling the daemon; surface `reaped`
+     child deaths in fleet status.
+   - `hearthphoenix bootstrap <service>` CLI entry point.
    - Health checks still target the daemon (existing transports); on
      unhealthy, send `{"cmd": "restart"}` to the bootstrap.
    - Report `reaped` child deaths from the state file up to fleet status.
