@@ -1,0 +1,67 @@
+# Fable Session Handoff — 2026-07-20
+
+**Branch:** `claude/repo-assessment-fable-zdyqxt` (pushed). Unit suite green:
+212 passed (integration/slow not run this session — run
+`python -m pytest tests/` fully before merging).
+
+## Completed this session
+
+**Bootstrap subreaper implemented** per `design/bootstrap-subreaper-design.md`
+(now marked Implemented):
+
+- `hearthphoenix/bootstrap.py` (195 lines): `PR_SET_CHILD_SUBREAPER` via
+  ctypes prctl; FIFO control channel (newline JSON: `restart`, `stop`,
+  `spawn`); signal-safe SIGCHLD via self-pipe; auto-respawn on daemon crash;
+  SIGTERM → graceful wait → SIGKILL restart; atomic JSON state file.
+- CLI: `python -m hearthphoenix.bootstrap --fifo F --state S -- CMD...`
+- `tests/test_bootstrap.py`: 6 tests (subreaper flag, start, restart cycle,
+  crash-respawn, clean stop, spawn+reap).
+
+## Remaining work, in priority order
+
+1. **Wire bootstrap into Supervisor/fleet layer** (~2-4 h).
+   Design says: "hearthphoenix bootstrap <service>" as a generic primitive;
+   fleet manager tracks bootstraps, not daemons. Concretely:
+   - Add a `BootstrapTransport`-style handle in `supervisor.py` (or a
+     `FleetManager` class) that spawns `bootstrap.py` as the stable parent
+     and sends lifecycle commands through the FIFO instead of signaling the
+     daemon directly.
+   - Health checks still target the daemon (existing transports); on
+     unhealthy, send `{"cmd": "restart"}` to the bootstrap.
+   - Report `reaped` child deaths from the state file up to fleet status.
+   - Not yet implemented from the design's notes: PID-reuse detection via
+     boot_time + start_jiffies from /proc (needed before trusting state-file
+     PIDs across long uptimes).
+
+2. **Adaptive translation contracts**
+   (`design/adaptive-translation-contracts-design.md`, ~1-2 days).
+   The `translate()` seam in `translation_engine.py` is identity today.
+   Build: per-adapter I/O contract declarations (inbound/outbound Message
+   shape), then the s-expr-driven `Message → Message` transform layer with a
+   prebuilt stdlib of common adaptations. **Use pisces as the s-expr
+   engine** — its `PatternCompiler.macros` extension point and
+   `builtin_allowlist` (both landed today on pisces branch
+   `claude/repo-assessment-fable-zdyqxt`) were built for exactly this kind
+   of embedding.
+
+3. **MCP transport + herd manager**
+   (`design/mcp-transport-and-herd-manager.md`, ~2-3 days).
+   Per-daemon MCP server whose tool schema regenerates from the worker's
+   interface on hotswap; herd manager = a hearthphoenix instance supervising
+   other instances, itself an MCP server with fleet commands. Depends on 1
+   (bootstrap as the stable identity) and pairs with 2 (schema from
+   contracts). Suggested order: schema generation from worker interface →
+   single-daemon MCP server → herd manager fleet ops.
+
+4. **Housekeeping:** PLAN.md phases 1-3 largely exist in code; reconcile
+   PLAN.md / PHASE2_CHECKLIST.md against reality (checklist's contract
+   system items appear implemented — verify against tests/test_contracts.py
+   and test_guarantees.py, then mark).
+
+## Cross-repo context (stated by Joe, 2026-07-20)
+
+Pisces/PiscesDB aim to be a self-rewriting agent harness. HearthPhoenix is
+the process substrate that makes self-rewriting survivable: the bootstrap
+subreaper lets a supervised runtime (e.g. a piscesdb eval-loop daemon)
+request its own restart without orphaning its process tree. When wiring
+item 1, keep the piscesdb daemon as the canonical first consumer.
