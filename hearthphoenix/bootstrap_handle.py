@@ -22,6 +22,8 @@ import sys
 import time
 from pathlib import Path
 
+from .procid import same_process
+
 
 class BootstrapError(RuntimeError):
     """The bootstrap process is gone or refusing commands."""
@@ -95,14 +97,16 @@ class BootstrapHandle:
             return False
 
     def daemon_alive(self) -> bool:
-        pid = self.daemon_pid
+        """Liveness with PID-reuse detection: the pid must exist AND match
+        the start-time identity the bootstrap recorded at spawn."""
+        try:
+            st = self.state()
+        except BootstrapError:
+            return False
+        pid = st.get("daemon_pid")
         if not pid:
             return False
-        try:
-            os.kill(pid, 0)
-            return True
-        except (ProcessLookupError, PermissionError):
-            return False
+        return same_process(pid, st.get("daemon_start"))
 
     def wait_for_daemon(self, timeout: float = 10.0,
                         exclude_pid: int | None = None) -> int:

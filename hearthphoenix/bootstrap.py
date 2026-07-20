@@ -27,6 +27,8 @@ import sys
 import time
 from pathlib import Path
 
+from .procid import proc_start_jiffies
+
 logger = logging.getLogger(__name__)
 
 PR_SET_CHILD_SUBREAPER = 36
@@ -69,6 +71,8 @@ class Bootstrap:
 
     def _write_state(self) -> None:
         state = {"bootstrap_pid": os.getpid(), "daemon_pid": self.daemon_pid,
+                 "daemon_start": (proc_start_jiffies(self.daemon_pid)
+                                  if self.daemon_pid else None),
                  "restarts": self.restarts, "reaped": self.reaped,
                  "spawned": self.spawned, "stopping": self._stopping}
         tmp = self.state_path.with_suffix(".tmp")

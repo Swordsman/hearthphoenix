@@ -74,3 +74,22 @@ def test_send_to_dead_bootstrap_raises(tmp_path):
     with pytest.raises(BootstrapError):
         h.send({"cmd": "restart"})
     assert not h.bootstrap_alive()
+
+
+def test_procid_detects_own_process():
+    from hearthphoenix.procid import proc_start_jiffies, same_process
+    start = proc_start_jiffies(os.getpid())
+    assert isinstance(start, int)
+    assert same_process(os.getpid(), start)
+    assert not same_process(os.getpid(), start + 12345)
+
+
+def test_daemon_alive_rejects_pid_reuse(handle):
+    import json
+    handle.wait_for_daemon(timeout=10)
+    assert handle.daemon_alive()
+    # Simulate PID reuse: state claims a wrong start-time identity
+    st = handle.state()
+    st["daemon_start"] = (st["daemon_start"] or 0) + 999999
+    handle.state_path.write_text(json.dumps(st))
+    assert not handle.daemon_alive()

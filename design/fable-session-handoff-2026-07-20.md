@@ -32,9 +32,9 @@
    - Health checks still target the daemon (existing transports); on
      unhealthy, send `{"cmd": "restart"}` to the bootstrap.
    - Report `reaped` child deaths from the state file up to fleet status.
-   - Not yet implemented from the design's notes: PID-reuse detection via
-     boot_time + start_jiffies from /proc (needed before trusting state-file
-     PIDs across long uptimes).
+   - PID-reuse detection: DONE — `hearthphoenix/procid.py`
+     (start_jiffies identity from /proc/<pid>/stat); bootstrap records
+     `daemon_start` in state, `BootstrapHandle.daemon_alive()` verifies it.
 
 2. **Adaptive translation contracts**
    (`design/adaptive-translation-contracts-design.md`, ~1-2 days).
