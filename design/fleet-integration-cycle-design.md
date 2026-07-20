@@ -156,6 +156,10 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   state-file paths. A daemon requests its own restart by writing
   `{"cmd": "restart", "expect_generation": <its own generation>}` to the FIFO. Its generation is
   readable from the state file. This is the piscesdb-shaped canonical use case.
+- FIFO command × state matrix (normative): `restart` — running → cycle (group-kill then spawn);
+  `held-dead`/`stopped` → spawn. `stop` — running → group-kill and record `stopped`; otherwise
+  no-op. `spawn` — running → warn-and-no-op (idempotent start); `held-dead`/`stopped` → spawn.
+  All three honor `expect_generation` (mismatch → logged no-op).
 - FIFO commands: `restart`, `stop`, `spawn` (existing), all gaining optional `expect_generation`.
   Oversized/malformed lines logged and discarded (§3.4). `spawn` and `restart` with no argv reuse
   the stored daemon argv; a custom-argv `spawn` must fit the PIPE_BUF line limit (long argv
@@ -212,7 +216,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 - Launch mutex (§3.3).
 - `launch()` gains `group: str | None = None`, `priority: int = 0`, `respawn: str = "auto"`,
   `health: dict | None = None` (declarative probe spec, §4.5); writes `meta.json` in the service
-  dir: `{"group": ..., "priority": ..., "health": ...}`.
+  dir: `{"group": ..., "priority": ..., "health": ...}`. The docstring notes that `respawn="hold"`
+  without an attached policy owner (Supervisor) is legal but inert — a crash stays `held-dead`
+  until something attaches and decides.
 - New public methods (auto-exposed as MCP herd tools via `mcp_schema.generate_tools`):
   - `status_running()`, `status_stopped()`, `status_error()`, `status_degraded()` — filtered
     `status_all()` views per the status model (§6 conventions).
@@ -248,7 +254,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   newly launched services get watched and meta edits take effect on the next tick, no loop
   restart needed. (A `set-meta` CLI verb is out of scope; meta.json is directly editable trusted
   input.)
-- **Policy defaults** (constructor params, these exact values): `interval=10.0` s;
+- **Policy defaults** (constructor params, these exact values): `interval=10.0` s — a minimum,
+  not a guarantee: probes run sequentially and long probe timeouts stretch the tick (per-service
+  probe concurrency is out of scope);
   `unhealthy_threshold=3` consecutive failures → restart (CAS-guarded, `expect_generation`);
   `grace=30.0` s after any observed generation change — including the **first observation** of a
   service (generation 1 at launch), so slow starters aren't restart-looped from birth —
@@ -315,6 +323,10 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   `HEARTPHOENIX_BOOTSTRAP_FIFO`/generation and requests its own restart with the CAS guard.
   The trigger is a **marker file appearing** — it cannot be stdin, because the bootstrap spawns
   daemons with `stdin=DEVNULL`.
+- Startup race guard: the daemon verifies `state.daemon.pid == os.getpid()` (brief retry loop)
+  before trusting `generation` — the bootstrap writes the new state after fork with no ordering
+  guarantee relative to the daemon's first read, and a stale generation would make the CAS
+  self-restart silently no-op.
 - Integration test: daemon under auto-mode bootstrap requests self-restart → new generation
   observed, old process group fully gone, tree intact, `restarts` incremented, reaped recorded.
 
@@ -400,7 +412,9 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
 - **Exit codes in proxy `.poll()`**: Popen convention — nonnegative = exit code, negative =
   -signal.
 - **State/meta/health JSON files**: always written atomically (temp file + `os.rename` in the same
-  directory).
+  directory). **Reader robustness**: every reader treats a missing or unparseable file as
+  "absent" plus a logged warning — never an exception that propagates. A corrupt hand-edited
+  meta.json must not crash the watch loop or a status call.
 - **"Healthy"**: the probe's definition only (exit 0 / fresh mtime / procid-alive);
   `HealthStatus` enum from `health.py` is the canonical vocabulary.
 - Platform: Linux is the supported target (subreaper, `/proc` jiffies); non-Linux behavior is
