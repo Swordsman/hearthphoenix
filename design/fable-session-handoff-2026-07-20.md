@@ -44,16 +44,21 @@
      (start_jiffies identity from /proc/<pid>/stat); bootstrap records
      `daemon_start` in state, `BootstrapHandle.daemon_alive()` verifies it.
 
-2. **Adaptive translation contracts**
-   (`design/adaptive-translation-contracts-design.md`, ~1-2 days).
-   The `translate()` seam in `translation_engine.py` is identity today.
-   Build: per-adapter I/O contract declarations (inbound/outbound Message
-   shape), then the s-expr-driven `Message → Message` transform layer with a
-   prebuilt stdlib of common adaptations. **Use pisces as the s-expr
-   engine** — its `PatternCompiler.macros` extension point and
-   `builtin_allowlist` (both landed today on pisces branch
-   `claude/repo-assessment-fable-zdyqxt`) were built for exactly this kind
-   of embedding.
+2. **Adaptive translation contracts** — STAGE 2 DONE
+   (`design/adaptive-translation-contracts-design.md` §5).
+   `wrappers/sexpr_transform.py`: transforms as pisces s-exprs, parsed
+   once and cached by sha256 content hash, evaluated least-privilege
+   (builtin allowlist, shell backend "none", file I/O disabled, step +
+   time limits), optional output validator gate, registered on the
+   `MessageTranslator.translate()` seam via `register_sexpr_transform`.
+   pisces is a lazy OPTIONAL import — core hearthphoenix stays
+   zero-dependency; tests skip when pisces is absent. 8 tests in
+   tests/test_sexpr_transform.py.
+   Remaining: stage 3 — prebuilt s-expr stdlib of common adaptations
+   (rename-field, lift-http-path-to-action, coerce-types,
+   wrap/unwrap-envelope, drop-field) + per-adapter inbound/outbound I/O
+   contracts using the DbC machinery; stage 4 (suggestion engine) LAST.
+   Open question 1 (contract predicate language) still open.
 
 3. **MCP transport + herd manager**
    (`design/mcp-transport-and-herd-manager.md`, ~2-3 days).
