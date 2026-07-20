@@ -168,3 +168,22 @@ def test_herd_manager_mvp(tmp_path):
             if h.proc is not None and h.proc.poll() is None:
                 h.proc.kill()
                 h.proc.wait()
+
+
+def test_swap_worker_notifies_only_on_interface_change():
+    server = McpWorkerServer(Worker())
+
+    class Swapped(Worker):
+        def extra(self) -> str:
+            """New capability."""
+            return "new"
+
+    out = io.StringIO()
+    assert server.swap_worker(Swapped(), out) is True
+    note = json.loads(out.getvalue())
+    assert note["method"] == "notifications/tools/list_changed"
+
+    # same-interface swap (new instance, identical surface): no notification
+    out2 = io.StringIO()
+    assert server.swap_worker(Swapped(), out2) is False
+    assert out2.getvalue() == ""

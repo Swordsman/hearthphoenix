@@ -82,11 +82,13 @@
    Herd manager MVP VERIFIED: test_herd_manager_mvp proves
    McpWorkerServer(FleetManager(root)) end-to-end — launch/status/
    restart/stop of real bootstrap subreapers via MCP tools/call.
-   Remaining polish: status-filter convenience methods
-   (status-running/-error etc. from the design) if wanted; emit
-   notifications/tools/list_changed from the supervisor's hotswap
-   path when schema_fingerprint changes; ordered shutdown respecting
-   group priorities.
+   swap_worker(new_worker) DONE: hotswap seam on McpWorkerServer that
+   emits notifications/tools/list_changed only when the fingerprint
+   actually changed. Remaining polish: status-filter convenience
+   methods (status-running/-error etc.) if wanted; ordered shutdown
+   respecting group priorities; call swap_worker from the
+   Supervisor.update() hotswap path once a worker runs under an MCP
+   transport in production.
 
 4. **Housekeeping:** PLAN.md phases 1-3 largely exist in code; reconcile
    PLAN.md / PHASE2_CHECKLIST.md against reality (checklist's contract

@@ -52,6 +52,25 @@ class McpWorkerServer:
     def fingerprint(self) -> str:
         return schema_fingerprint(self.tools())
 
+    def swap_worker(self, new_worker: Any,
+                    out_stream: Optional[TextIO] = None) -> bool:
+        """Replace the served worker (transactional hotswap seam).
+
+        Emits ``notifications/tools/list_changed`` on *out_stream* (default
+        stdout) when the interface fingerprint actually changed. Returns
+        True if a notification was sent.
+        """
+        old_fp = self.fingerprint()
+        self.worker = new_worker
+        if self.fingerprint() == old_fp:
+            return False
+        stdout = out_stream if out_stream is not None else sys.stdout
+        stdout.write(json.dumps(
+            {"jsonrpc": "2.0",
+             "method": "notifications/tools/list_changed"}) + "\n")
+        stdout.flush()
+        return True
+
     # -- request handling --------------------------------------------------
 
     def handle(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
