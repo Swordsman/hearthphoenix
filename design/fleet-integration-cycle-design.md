@@ -244,9 +244,14 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   - Trust boundary: `meta.json` (including `cmd` probe argv) is trusted input — it lives inside
     the `0700` fleet root and probes run with the watch loop's privileges. Nothing outside the
     fleet root's owner can define probes.
+- The loop re-enumerates `services()` and re-reads each service's `meta.json` every tick —
+  newly launched services get watched and meta edits take effect on the next tick, no loop
+  restart needed. (A `set-meta` CLI verb is out of scope; meta.json is directly editable trusted
+  input.)
 - **Policy defaults** (constructor params, these exact values): `interval=10.0` s;
   `unhealthy_threshold=3` consecutive failures → restart (CAS-guarded, `expect_generation`);
-  `grace=30.0` s after any observed generation change before checks resume for that service;
+  `grace=30.0` s after any observed generation change — including the **first observation** of a
+  service (generation 1 at launch), so slow starters aren't restart-looped from birth —
   crash-loop protection reuses `CrashLoopDetector` with `crash_threshold=3`,
   `crash_window=600.0` s → the service is marked **degraded**: auto-restart stops, status shows
   `degraded`, and only a manual restart (which resets the detector) re-enables it.
@@ -335,7 +340,9 @@ convention.
 ## 5. Testing strategy
 
 Conventions: pytest; fast unit tests by default; `slow` marker for timing-dependent tests;
-process-spawning end-to-end tests under `tests/integration/`. No new markers.
+process-spawning end-to-end tests under `tests/integration/`. No new markers. Integration
+fixtures MUST guarantee teardown kills every spawned bootstrap/daemon process tree even when the
+test fails (finalizers: `stop_all` + pgroup kill by recorded pgids) — no process leaks in CI.
 
 Required coverage (beyond per-module unit tests):
 1. **Proxy contract test** — enumerated Popen surface (§4.3).
@@ -398,6 +405,9 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
   `HealthStatus` enum from `health.py` is the canonical vocabulary.
 - Platform: Linux is the supported target (subreaper, `/proc` jiffies); non-Linux behavior is
   best-effort, unchanged from existing code.
+- **Code style**: AGENTS.md (§"Code style") is authoritative and rides into every work order —
+  `from __future__ import annotations`, PEP 604 unions, docstrings on public APIs, stdlib-only,
+  module-level `logger = logging.getLogger(__name__)`, relative intra-package imports.
 
 ## 7. Out of scope (explicit)
 
