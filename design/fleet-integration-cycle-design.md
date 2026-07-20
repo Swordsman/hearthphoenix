@@ -158,6 +158,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   belongs in a wrapper script, not the FIFO).
 - **Permissions:** run/service directories are created `0700` — FIFO write access is daemon
   control, so it must not be group/world writable.
+- **Bootstrap signal handling:** on SIGTERM/SIGINT the bootstrap gracefully stops the daemon
+  process group (SIGTERM → `graceful_timeout` → SIGKILL), writes `status: "stopped"`, and exits 0.
+  System shutdown never strands a daemon tree.
 - **Logging semantics note:** the daemon inherits the bootstrap's stdio, which `launch()` routes
   to `run_dir/bootstrap.log` — so a supervised worker's stdout/stderr lands there rather than
   wherever direct-Popen supervision sent it. This behavior change is documented in AGENTS.md
@@ -176,6 +179,14 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   while daemon procid is live, else the held/last exit code (negative signal number mimicking
   Popen convention). `.terminate()` → FIFO stop with `expect_generation`; `.kill()` → same with
   immediate escalation; `.wait(timeout)` polls.
+- **Generation pinning (commanded-restart collision rule):** the proxy pins the generation it was
+  created at. If the observed generation supersedes the pinned one (an external `fleet restart` or
+  the daemon's own self-restart cycled the worker), `.poll()` reports the old incarnation as
+  exited even though a new daemon runs. Supervisor then applies its normal crash policy, and its
+  next `spawn()` takes the adoption attach path — binding to the already-running new incarnation
+  at its generation. Accounting stays truthful, exactly-one-worker holds, and self-restart works
+  identically under hold mode. Fleet-issued restart/stop against a hold-mode service logs a
+  warning (the attached Supervisor is the authority) but remains well-defined by this rule.
 - `class BootstrapLifecycle(WorkerLifecycle)`: constructor takes `run_dir`, `graceful_timeout`;
   `spawn(cmd, config)` implements the adoption protocol (§2.3) with hold-mode bootstraps;
   implements `rollback_and_restart` by delegating file operations to the existing lifecycle logic
@@ -249,6 +260,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 - `--root` defaults to `$HEARTPHOENIX_FLEET_ROOT` when set; explicit flag wins; neither present →
   usage error for fleet/herd subcommands.
 - `pyproject.toml` project version gets a **minor** bump alongside the new entry point.
+- **Deployment note:** `fleet watch` and `herd` are themselves long-running processes; the
+  supported deployment is running each as an auto-mode fleet service (the herd-manager recursion
+  already envisioned in `design/mcp-transport-and-herd-manager.md`).
 
 ### 4.7 Adaptive-translation per-adapter I/O contracts (stage-3 validation half)
 
@@ -315,6 +329,10 @@ Required coverage (beyond per-module unit tests):
     owner procid) is claimable.
 13. **Hold-mode report-only** — health loop never issues restarts for a `hold`-mode service; it
     still records `health.json`.
+14. **Generation supersession** — external restart of a hold-mode service: proxy reports old
+    incarnation exited, Supervisor adopts the running new incarnation, exactly-one-worker holds.
+15. **Bootstrap SIGTERM** — TERM-ing the bootstrap stops the daemon group cleanly and records
+    `stopped`; no strays.
 
 Full suite (`python -m pytest tests/`) must be green at cycle end, including integration.
 
@@ -326,7 +344,8 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
 - **Ownership**: `owner.lock` in a run_dir names the sole policy authority by procid; staleness is
   defined as "procid no longer alive", checked at claim time (reconcile-on-connect).
 - **Directory permissions**: run/service dirs `0700`.
-- **Timeouts/intervals**: float seconds, everywhere.
+- **Timeouts/intervals**: float seconds, everywhere. Intervals/deadlines are measured with
+  `time.monotonic()`; on-disk timestamps are wall-clock epoch floats (`time.time()`).
 - **Generation**: int, starts at 1 for the first daemon spawn of a bootstrap's life, +1 per spawn.
   Never resets while the bootstrap lives. CAS guards compare equality.
 - **Priority**: int, default 0. Shutdown order is **ascending** (0 stops first); **higher priority
