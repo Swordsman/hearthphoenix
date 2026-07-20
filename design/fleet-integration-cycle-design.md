@@ -146,6 +146,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 }
 ```
 
+  The `reaped` list is capped at the most recent 100 entries — the bootstrap is immortal by
+  design and the state file must stay bounded.
+
   Existing readers (`fleet.status`, `BootstrapHandle`) are updated in the same change; the schema
   change is internal to this repo (no external consumers yet), so no back-compat shim.
 - **Env injection (self-restart enablement):** the daemon is spawned with
@@ -193,7 +196,10 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   implements `rollback_and_restart` by delegating file operations to the existing lifecycle logic
   and cycling via FIFO.
 - Contract test: enumerate the exact Popen surface used by `supervisor.py`/`lifecycle.py` and
-  assert the proxy provides it (§2.2).
+  assert the proxy provides it (§2.2). The enumeration also covers the **exception surface**:
+  what Supervisor/lifecycle error paths expect `spawn()`/`rollback_and_restart()` to raise on
+  failure; `BootstrapLifecycle` maps `BootstrapError` to those expectations rather than leaking a
+  type Supervisor never handles.
 - Usable via `Supervisor(..., lifecycle=BootstrapLifecycle(run_dir))` and via `reconfigure()`.
   A reconfigured lifecycle takes effect at the next spawn; live migration of a running
   direct-Popen worker into a bootstrap is out of scope (restart the worker to migrate).
@@ -211,6 +217,10 @@ services — the pattern is documented as the official answer to PLAN.md open qu
     first; higher = more foundational = stops last); within a tier, sequential by service name
     (determinism over speed; parallel tiers out of scope).
   - `health_all()` — aggregate latest health results (reads per-service `health.json`, §4.5).
+- **Unified status payload:** `status(name)` returns the existing fields plus `generation`,
+  `respawn`, `group`, `priority`, `health` (contents of `health.json`, or null), and the computed
+  `status` string per the §6 status model. `status_all()` and every filter view return this same
+  shape — filters filter, they never reshape.
 
 ### 4.5 Fleet health loop (new `hearthphoenix/fleet_health.py`)
 
@@ -226,6 +236,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
     within `max_age` seconds.
   - `{"type": "cmd", "argv": [str, ...], "timeout": float}` — healthy iff the command exits 0
     within timeout. Probe commands also receive `HEARTPHOENIX_BOOTSTRAP_STATE` in env.
+  - Trust boundary: `meta.json` (including `cmd` probe argv) is trusted input — it lives inside
+    the `0700` fleet root and probes run with the watch loop's privileges. Nothing outside the
+    fleet root's owner can define probes.
 - **Policy defaults** (constructor params, these exact values): `interval=10.0` s;
   `unhealthy_threshold=3` consecutive failures → restart (CAS-guarded, `expect_generation`);
   `grace=30.0` s after any observed generation change before checks resume for that service;
@@ -275,7 +288,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 - Public API (in the wrappers/translation layer, exact hook point enumerated from
   `MessageTranslator.translate()` where `register_sexpr_transform` already integrates):
   - `register_io_contract(adapter: str, direction: "inbound"|"outbound", predicate, name=None)` —
-    predicate is `(message: dict) -> bool` (False or raise = violation).
+    predicate is `(message: dict) -> bool` (False or raise = violation). Multiple predicates per
+    (adapter, direction) are allowed; all must pass; they run in registration order.
+    Re-registering an existing (adapter, direction, name) replaces that predicate.
   - Enforcement: inbound contracts run before transforms, outbound after transforms, inside
     `translate()`. Violations raise the existing contract-violation error type with adapter name,
     direction, predicate name, and the offending message summary.
@@ -302,6 +317,8 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 - `PLAN.md`: note open question 2 as closed by hold-mode/adoption (this spec).
 - `design/bootstrap-subreaper-design.md`: short addendum pointing here for hold mode, pgroup
   containment, generation/CAS, env injection.
+- `readme-docs/`: user-facing section for the unified `hearthphoenix` CLI (fleet, bootstrap,
+  watch, herd) and the supervised-worker-under-bootstrap pattern.
 
 ## 5. Testing strategy
 
