@@ -52,11 +52,17 @@ class BootstrapHandle:
         run_dir.mkdir(parents=True, exist_ok=True)
         fifo = run_dir / "control.fifo"
         state = run_dir / "state.json"
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "hearthphoenix.bootstrap",
-             "--fifo", str(fifo), "--state", str(state),
-             "--graceful-timeout", str(graceful_timeout), "--", *daemon_cmd],
-        )
+        # Detach: the bootstrap (and its daemon) must not hold the
+        # launcher's stdio pipes or die with the launcher's session —
+        # a short-lived CLI invocation is a normal launcher.
+        with open(run_dir / "bootstrap.log", "ab") as log:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "hearthphoenix.bootstrap",
+                 "--fifo", str(fifo), "--state", str(state),
+                 "--graceful-timeout", str(graceful_timeout), "--", *daemon_cmd],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True,
+            )
         return cls(fifo, state, proc)
 
     @classmethod

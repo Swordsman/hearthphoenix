@@ -80,3 +80,27 @@ def test_discovery_from_run_dirs(fleet, tmp_path):
 def test_unknown_service(fleet):
     with pytest.raises(KeyError):
         fleet.get("ghost")
+
+
+def test_cli_end_to_end(tmp_path):
+    import json
+    import subprocess
+
+    root = str(tmp_path / "fleet")
+
+    def cli(*args):
+        r = subprocess.run(
+            [sys.executable, "-m", "hearthphoenix.fleet", "--root", root, *args],
+            capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    launched = cli("launch", "svc", "--graceful-timeout", "2.0", "--", *DAEMON_CMD)
+    assert launched["daemon_pid"] > 0
+    assert cli("list") == ["svc"]
+    st = cli("status", "svc")
+    assert st["daemon_alive"]
+    new = cli("restart", "svc")
+    assert new["daemon_pid"] != launched["daemon_pid"]
+    cli("stop", "svc")
+    assert not cli("status", "svc")["daemon_alive"]
