@@ -54,10 +54,14 @@
    pisces is a lazy OPTIONAL import — core hearthphoenix stays
    zero-dependency; tests skip when pisces is absent. 8 tests in
    tests/test_sexpr_transform.py.
-   Remaining: stage 3 — prebuilt s-expr stdlib of common adaptations
-   (rename-field, lift-http-path-to-action, coerce-types,
-   wrap/unwrap-envelope, drop-field) + per-adapter inbound/outbound I/O
-   contracts using the DbC machinery; stage 4 (suggestion engine) LAST.
+   Stage 3 stdlib DONE: `wrappers/sexpr_stdlib.py` — set_action,
+   set_metadata, rename/drop_payload_field, wrap/unwrap_payload as
+   parametrized s-expr source generators over a pure-pisces alist
+   prelude, plus compose_transforms for chained registration. 8 tests.
+   Remaining: per-adapter inbound/outbound I/O contracts using the DbC
+   machinery (the validation half of stage 3); lift-http-path-to-action
+   and coerce-types stdlib entries when a real protocol pair needs
+   them; stage 4 (suggestion engine) LAST.
    Open question 1 (contract predicate language) still open.
 
 3. **MCP transport + herd manager**
