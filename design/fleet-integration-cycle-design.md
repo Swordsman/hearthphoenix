@@ -294,6 +294,8 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   - `hearthphoenix bootstrap <name> --root DIR [--respawn M] -- CMD...` → sugar for
     `fleet launch` (realizes the design doc's `hearthphoenix bootstrap <service>` spelling); raw
     mode (`--fifo/--state -- CMD`) still available and delegates to `bootstrap.main`.
+    Disambiguation rule: presence of `--fifo`/`--state` selects raw mode; otherwise the fleet
+    sugar applies and `<name>` + a root (flag or env) are required.
   - `hearthphoenix mcp MODULE:CLASS` → `mcp_server.main`.
   - `hearthphoenix herd --root DIR` → `McpWorkerServer(FleetManager(root)).serve()` on stdio —
     the herd manager becomes launchable as a real MCP server.
@@ -408,11 +410,13 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
 - **Generation**: int, starts at 1 for the first daemon spawn of a bootstrap's life, +1 per spawn.
   Never resets while the bootstrap lives. CAS guards compare equality.
 - **Priority**: int, default 0. Shutdown order is **ascending** (0 stops first); **higher priority
-  = more foundational = stops last**. Start order (future) would be the reverse.
+  = more foundational = stops last**. Start order (future) would be the reverse. **Group is a
+  label only** — it filters and reports; it never affects ordering this cycle (priority does).
 - **Service status model**: `running` = bootstrap alive ∧ daemon alive ∧ not degraded; `error` =
-  bootstrap alive ∧ daemon dead/held; `degraded` = health loop gave up (crash-loop);
-  `stopped` = no live bootstrap. `daemon_alive` is always procid-checked (PID reuse never counts
-  as alive).
+  bootstrap alive ∧ daemon `held-dead` (unhandled crash); `degraded` = health loop gave up
+  (crash-loop); `stopped` = intentionally down — state `stopped` (bootstrap alive or not) or no
+  live bootstrap. An intentional stop or a mid-`update()` window is `stopped`, never `error`.
+  `daemon_alive` is always procid-checked (PID reuse never counts as alive).
 - **FIFO protocol**: newline-delimited JSON objects, UTF-8, each line < 4096 bytes (`PIPE_BUF`);
   writers open write-only, non-transactionally; unknown fields ignored; malformed lines discarded
   with a log.
