@@ -206,7 +206,14 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   assert the proxy provides it (§2.2). The enumeration also covers the **exception surface**:
   what Supervisor/lifecycle error paths expect `spawn()`/`rollback_and_restart()` to raise on
   failure; `BootstrapLifecycle` maps `BootstrapError` to those expectations rather than leaking a
-  type Supervisor never handles.
+  type Supervisor never handles. It additionally captures **how the existing lifecycle/config
+  sets worker env** (transport env vars et al.).
+- **Env propagation rule (normative):** the daemon's environment is fixed at bootstrap launch —
+  the env `BootstrapHandle.launch()` was called with, plus the injected `HEARTPHOENIX_BOOTSTRAP_*`
+  vars. FIFO respawns reuse it. A worker env change therefore requires cycling the bootstrap
+  itself; `BootstrapLifecycle` detects that the desired config env differs from the bootstrap's
+  recorded launch env and does stop + relaunch instead of FIFO spawn (rare path; the launch env
+  — or a hash of it — is recorded in the state file for this comparison).
 - Usable via `Supervisor(..., lifecycle=BootstrapLifecycle(run_dir))` and via `reconfigure()`.
   A reconfigured lifecycle takes effect at the next spawn; live migration of a running
   direct-Popen worker into a bootstrap is out of scope (restart the worker to migrate).
@@ -412,9 +419,10 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
 - **Exit codes in proxy `.poll()`**: Popen convention — nonnegative = exit code, negative =
   -signal.
 - **State/meta/health JSON files**: always written atomically (temp file + `os.rename` in the same
-  directory). **Reader robustness**: every reader treats a missing or unparseable file as
-  "absent" plus a logged warning — never an exception that propagates. A corrupt hand-edited
-  meta.json must not crash the watch loop or a status call.
+  directory). **Reader robustness**: every reader treats a missing or unparseable file — or a
+  missing directory, including the fleet root itself — as "absent" plus a logged warning — never
+  an exception that propagates. A corrupt hand-edited meta.json must not crash the watch loop or
+  a status call.
 - **"Healthy"**: the probe's definition only (exit 0 / fresh mtime / procid-alive);
   `HealthStatus` enum from `health.py` is the canonical vocabulary.
 - Platform: Linux is the supported target (subreaper, `/proc` jiffies); non-Linux behavior is
