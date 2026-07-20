@@ -71,7 +71,8 @@ existing `WorkerLifecycle` injection seam.** Three pieces:
      holding the owning process's procid (pid + start_jiffies), written atomically. `spawn()`/
      attach claims it; a lock whose procid is dead is stale and claimable (reconcile-on-connect);
      a lock whose procid is alive and is not the caller → `BootstrapError`. Two Supervisors can
-     therefore never adopt the same bootstrap.
+     therefore never adopt the same bootstrap. The lock is released (deleted) on clean lifecycle
+     stop; a crashed owner leaves it stale for reclaim.
 
 ### Single-restart-authority invariant (normative)
 
@@ -194,6 +195,8 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 - Contract test: enumerate the exact Popen surface used by `supervisor.py`/`lifecycle.py` and
   assert the proxy provides it (§2.2).
 - Usable via `Supervisor(..., lifecycle=BootstrapLifecycle(run_dir))` and via `reconfigure()`.
+  A reconfigured lifecycle takes effect at the next spawn; live migration of a running
+  direct-Popen worker into a bootstrap is out of scope (restart the worker to migrate).
 
 ### 4.4 FleetManager (`fleet.py`)
 
