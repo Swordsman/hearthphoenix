@@ -90,11 +90,7 @@ class BootstrapHandle:
             return False
         if not pid:
             return False
-        try:
-            os.kill(pid, 0)
-            return True
-        except (ProcessLookupError, PermissionError):
-            return False
+        return same_process(pid, None)
 
     def daemon_alive(self) -> bool:
         """Liveness with PID-reuse detection: the pid must exist AND match

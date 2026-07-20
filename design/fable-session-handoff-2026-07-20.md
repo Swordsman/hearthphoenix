@@ -23,12 +23,20 @@
    `hearthphoenix/bootstrap_handle.py` now provides the supervisor-side
    client: `BootstrapHandle.launch()/attach()`, `restart()` (returns new
    daemon pid), `stop()`, `spawn()`, `daemon_alive()`, `wait_for_daemon()`.
-   Exported from the package root; 6 tests in
-   tests/test_bootstrap_handle.py. Remaining for this item:
-   - Integrate into `supervisor.py`/fleet: on unhealthy health check, call
-     `handle.restart()` instead of signaling the daemon; surface `reaped`
-     child deaths in fleet status.
-   - `hearthphoenix bootstrap <service>` CLI entry point.
+   Exported from the package root; 8 tests in
+   tests/test_bootstrap_handle.py.
+   `hearthphoenix/fleet.py` (FleetManager) now provides the fleet layer:
+   launch/get/restart/stop/stop_all per service, run-dir discovery,
+   status_all with reaped-child reporting. 6 tests in tests/test_fleet.py.
+   Remaining for this item:
+   - Supervisor itself still owns workers as direct Popen children
+     throughout (_monitor_loop, lifecycle.spawn). Rewiring Supervisor to
+     optionally sit behind a bootstrap is a real refactor — assess whether
+     it is even wanted, or whether FleetManager+BootstrapHandle is the
+     intended surface and Supervisor stays as-is for directly-owned
+     workers. Health-check-driven restart via bootstrap can be composed
+     externally today: run a health check loop and call fleet.restart().
+   - `hearthphoenix bootstrap <service>` / fleet CLI entry point.
    - Health checks still target the daemon (existing transports); on
      unhealthy, send `{"cmd": "restart"}` to the bootstrap.
    - Report `reaped` child deaths from the state file up to fleet status.

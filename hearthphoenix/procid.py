@@ -23,7 +23,11 @@ def proc_start_jiffies(pid: int) -> int | None:
         return None
     try:
         rest = data.rsplit(")", 1)[1].split()
-        # rest[0] is field 3 (state); starttime is field 22 → rest[19]
+        # rest[0] is field 3 (state); starttime is field 22 → rest[19].
+        # A zombie has exited — it is not a live process, only an unreaped
+        # exit record — so callers must not treat it as running.
+        if rest[0] == "Z":
+            return None
         return int(rest[19])
     except (IndexError, ValueError):
         return None

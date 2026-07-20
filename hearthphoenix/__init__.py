@@ -29,6 +29,7 @@ from .guarantees import (
 from .health import CrashLoopDetector, HealthCheck, HealthResult, HealthStatus
 from .bootstrap import Bootstrap, set_child_subreaper
 from .bootstrap_handle import BootstrapError, BootstrapHandle
+from .fleet import FleetManager
 from .lifecycle import WorkerLifecycle
 from .logging_config import auto_configure, configure_logging
 from .snapshot import Snapshot, SnapshotManager
@@ -97,4 +98,5 @@ __all__ = [
     "BootstrapHandle",
     "BootstrapError",
     "set_child_subreaper",
+    "FleetManager",
 ]
