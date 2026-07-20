@@ -73,8 +73,10 @@ existing `WorkerLifecycle` injection seam.** Three pieces:
      holding the owning process's procid (pid + start_jiffies), written atomically. `spawn()`/
      attach claims it; a lock whose procid is dead is stale and claimable (reconcile-on-connect);
      a lock whose procid is alive and is not the caller → `BootstrapError`. Two Supervisors can
-     therefore never adopt the same bootstrap. The lock is released (deleted) on clean lifecycle
-     stop; a crashed owner leaves it stale for reclaim.
+     therefore never adopt the same bootstrap. **Staleness is the release mechanism** — the owner
+     procid dying makes the lock claimable; explicit deletion is a best-effort `atexit` nicety
+     only, never load-bearing (the `WorkerLifecycle` seam has no shutdown hook, and `update()`
+     terminates workers while the lock must persist).
 
 ### Single-restart-authority invariant (normative)
 
@@ -158,7 +160,8 @@ daemon via inherited append-mode fd.
 ```
 
   The `reaped` list is capped at the most recent 100 entries — the bootstrap is immortal by
-  design and the state file must stay bounded.
+  design and the state file must stay bounded. Invariant: `restarts == generation - 1` (the
+  field is kept for back-compat readers).
 
   Existing readers (`fleet.status`, `BootstrapHandle`) are updated in the same change; the schema
   change is internal to this repo (no external consumers yet), so no back-compat shim.
@@ -287,7 +290,8 @@ daemon via inherited append-mode fd.
 - **Policy defaults** (constructor params, these exact values): `interval=10.0` s — a minimum,
   not a guarantee: probes run sequentially and long probe timeouts stretch the tick (per-service
   probe concurrency is out of scope);
-  `unhealthy_threshold=3` consecutive failures → restart (CAS-guarded, `expect_generation`);
+  `unhealthy_threshold=3` consecutive failures → restart (CAS-guarded, `expect_generation`;
+  the consecutive-failure counter resets on any healthy result and on generation change);
   `grace=30.0` s after any observed generation change — including the **first observation** of a
   service (generation 1 at launch), so slow starters aren't restart-looped from birth —
   crash-loop protection reuses `CrashLoopDetector` with `crash_threshold=3`,
