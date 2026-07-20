@@ -1,0 +1,118 @@
+"""Tests for the bootstrap subreaper (hearthphoenix/bootstrap.py)."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+from hearthphoenix.bootstrap import set_child_subreaper
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux",
+                                reason="subreaper is Linux-only")
+
+DAEMON = ("import signal, sys, time\n"
+          "signal.signal(signal.SIGTERM, lambda s, f: sys.exit(0))\n"
+          "while True: time.sleep(0.1)\n")
+
+
+def _read_state(state_path, predicate, timeout=10.0):
+    """Poll the state file until predicate(state) is truthy; return state."""
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            last = json.loads(state_path.read_text())
+            if predicate(last):
+                return last
+        except (FileNotFoundError, json.JSONDecodeError):
+            pass
+        time.sleep(0.05)
+    raise AssertionError(f"state condition not met within {timeout}s: {last}")
+
+
+@pytest.fixture
+def bootstrap_proc(tmp_path):
+    fifo = tmp_path / "ctl.fifo"
+    state = tmp_path / "state.json"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "hearthphoenix.bootstrap",
+         "--fifo", str(fifo), "--state", str(state),
+         "--graceful-timeout", "2.0", "--",
+         sys.executable, "-c", DAEMON],
+    )
+    yield proc, fifo, state
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+
+
+def _send(fifo, msg):
+    fd = os.open(fifo, os.O_WRONLY)
+    os.write(fd, (json.dumps(msg) + "\n").encode())
+    os.close(fd)
+
+
+def test_set_child_subreaper():
+    # In a forked child so we don't taint the test runner process.
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0 if set_child_subreaper() else 1)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+
+
+def test_daemon_starts(bootstrap_proc):
+    _, _, state = bootstrap_proc
+    st = _read_state(state, lambda s: s["daemon_pid"])
+    assert st["daemon_pid"] > 0
+    os.kill(st["daemon_pid"], 0)  # alive
+
+
+def test_restart_command_cycles_daemon(bootstrap_proc):
+    _, fifo, state = bootstrap_proc
+    st = _read_state(state, lambda s: s["daemon_pid"])
+    old_pid = st["daemon_pid"]
+    _send(fifo, {"cmd": "restart"})
+    st = _read_state(state, lambda s: s["daemon_pid"] and s["daemon_pid"] != old_pid)
+    assert st["restarts"] >= 1
+    os.kill(st["daemon_pid"], 0)
+
+
+def test_daemon_crash_respawns(bootstrap_proc):
+    _, _, state = bootstrap_proc
+    st = _read_state(state, lambda s: s["daemon_pid"])
+    old_pid = st["daemon_pid"]
+    os.kill(old_pid, signal.SIGKILL)
+    st = _read_state(state, lambda s: s["daemon_pid"] and s["daemon_pid"] != old_pid)
+    assert st["restarts"] >= 1
+
+
+def test_stop_command_exits_cleanly(bootstrap_proc):
+    proc, fifo, state = bootstrap_proc
+    st = _read_state(state, lambda s: s["daemon_pid"])
+    daemon_pid = st["daemon_pid"]
+    _send(fifo, {"cmd": "stop"})
+    assert proc.wait(timeout=10) == 0
+    with pytest.raises(ProcessLookupError):
+        os.kill(daemon_pid, 0)
+
+
+def test_spawn_command(bootstrap_proc, tmp_path):
+    _, fifo, state = bootstrap_proc
+    _read_state(state, lambda s: s["daemon_pid"])
+    marker = tmp_path / "spawned.txt"
+    _send(fifo, {"cmd": "spawn",
+                 "argv": [sys.executable, "-c",
+                          f"open({str(marker)!r}, 'w').write('hi')"]})
+    deadline = time.monotonic() + 10
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert marker.read_text() == "hi"
+    # spawned child gets reaped by the bootstrap, not left as a zombie
+    _read_state(state, lambda s: s["spawned"] and s["reaped"])
