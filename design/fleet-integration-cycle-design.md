@@ -133,8 +133,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 Per-service run dir (0700): `fifo` (command channel), `state.json` (bootstrap-owned),
 `meta.json` (operator/launch-owned: group, priority, health spec), `health.json`
 (watch-loop-owned), `owner.lock` (policy-authority claim), `bootstrap.log` (bootstrap+daemon
-stdio). Fleet root additionally holds `watch.lock` (single-watcher claim). Writers never share a
-file; every file has exactly one writing component.
+stdio). Fleet root additionally holds `watch.lock` (single-watcher claim). Every JSON file has
+exactly one writing component; the log is the deliberate exception, shared by bootstrap and
+daemon via inherited append-mode fd.
 
 ### 4.1 Bootstrap changes (`hearthphoenix/bootstrap.py`)
 
@@ -196,8 +197,12 @@ file; every file has exactly one writing component.
 
 - `class BootstrapProcessProxy`: Popen-shaped per §2.2. `.poll()` reads state file; returns `None`
   while daemon procid is live, else the held/last exit code (negative signal number mimicking
-  Popen convention). `.terminate()` → FIFO stop with `expect_generation`; `.kill()` → same with
-  immediate escalation; `.wait(timeout)` polls.
+  Popen convention). `.terminate()`/`.kill()` implement **make-it-stop semantics**: refresh
+  observed generation → CAS-guarded FIFO stop → verify, in a bounded loop until the daemon is
+  observed stopped/held (or timeout → `BootstrapError`). A single unguarded stop could race a
+  self-restart supersession and let `update()` commit while an adopted pre-swap daemon still
+  runs; the refresh-CAS loop keeps every command incarnation-targeted while fulfilling the
+  caller's intent. `.kill()` uses immediate escalation; `.wait(timeout)` polls.
 - **Generation pinning (commanded-restart collision rule):** the proxy pins the generation it was
   created at. If the observed generation supersedes the pinned one (an external `fleet restart` or
   the daemon's own self-restart cycled the worker), `.poll()` reports the old incarnation as
@@ -375,7 +380,8 @@ convention.
 - `design/bootstrap-subreaper-design.md`: short addendum pointing here for hold mode, pgroup
   containment, generation/CAS, env injection.
 - `readme-docs/`: user-facing section for the unified `hearthphoenix` CLI (fleet, bootstrap,
-  watch, herd) and the supervised-worker-under-bootstrap pattern.
+  watch, herd) and the supervised-worker-under-bootstrap pattern; the deployment example runs
+  `herd` and `watch` as fleet services at high priority (foundational — stop last).
 
 ## 5. Testing strategy
 
