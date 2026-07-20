@@ -241,9 +241,11 @@ daemon via inherited append-mode fd.
 - Launch mutex (§3.3).
 - `launch()` gains `group: str | None = None`, `priority: int = 0`, `respawn: str = "auto"`,
   `health: dict | None = None` (declarative probe spec, §4.5); writes `meta.json` in the service
-  dir: `{"group": ..., "priority": ..., "health": ...}`. The docstring notes that `respawn="hold"`
-  without an attached policy owner (Supervisor) is legal but inert — a crash stays `held-dead`
-  until something attaches and decides.
+  dir: `{"group": ..., "priority": ..., "health": ..., "daemon_cmd": [...],
+  "graceful_timeout": ..., "respawn": ...}` — the last three are the **resurrection record**
+  (see bootstrap-death handling, §4.5). The docstring notes that `respawn="hold"` without an
+  attached policy owner (Supervisor) is legal but inert — a crash stays `held-dead` until
+  something attaches and decides.
 - New public methods (auto-exposed as MCP herd tools via `mcp_schema.generate_tools`):
   - `status_running()`, `status_stopped()`, `status_error()`, `status_degraded()` — filtered
     `status_all()` views per the status model (§6 conventions).
@@ -304,6 +306,12 @@ daemon via inherited append-mode fd.
   **report-only** — it writes `health.json` but never issues restarts (the attached Supervisor is
   the restart authority; commanding a restart from the loop would recreate dual authority).
   Auto-restart applies to `auto`-mode services only.
+- **Bootstrap-death handling (the otherwise-unowned failure mode):** for a watched auto-mode,
+  non-degraded service whose bootstrap is dead, the loop kills the orphaned daemon process group
+  (pgid from the last state file) and relaunches the bootstrap from the `meta.json` resurrection
+  record (`daemon_cmd`, `graceful_timeout`, `respawn`). This counts toward the same crash-loop
+  detector. Hold-mode services stay report-only here too (their lifecycle owns row 4 of the
+  death matrix); unwatched services are reconciled at next `launch()`.
 - **Degraded persistence and re-arm:** `degraded` persists on disk in `health.json` across health-
   loop restarts (reconcile-on-connect: the loop honors an existing `degraded` on startup, though
   the in-memory `CrashLoopDetector` window resets). Any **observed generation change** while
