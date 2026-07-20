@@ -240,10 +240,13 @@ daemon via inherited append-mode fd.
 
 - Launch mutex (§3.3).
 - `launch()` gains `group: str | None = None`, `priority: int = 0`, `respawn: str = "auto"`,
-  `health: dict | None = None` (declarative probe spec, §4.5); writes `meta.json` in the service
-  dir: `{"group": ..., "priority": ..., "health": ..., "daemon_cmd": [...],
-  "graceful_timeout": ..., "respawn": ...}` — the last three are the **resurrection record**
-  (see bootstrap-death handling, §4.5). The docstring notes that `respawn="hold"` without an
+  `health: dict | None = None` (declarative probe spec, §4.5), and `env: dict | None = None`
+  (explicit env **delta** applied over the launching process's environment); writes `meta.json`
+  in the service dir: `{"group": ..., "priority": ..., "health": ..., "daemon_cmd": [...],
+  "graceful_timeout": ..., "respawn": ..., "env": ...}` — the last four are the **resurrection
+  record** (see bootstrap-death handling, §4.5). Resurrection applies the resurrector's baseline
+  env + the stored delta; without the stored delta, resurrection would silently drop custom env
+  (baseline drift across resurrectors is accepted within the 0700 trust domain). The docstring notes that `respawn="hold"` without an
   attached policy owner (Supervisor) is legal but inert — a crash stays `held-dead` until
   something attaches and decides.
 - New public methods (auto-exposed as MCP herd tools via `mcp_schema.generate_tools`):
@@ -454,8 +457,11 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
 - **Directory permissions**: run/service dirs `0700`.
 - **Timeouts/intervals**: float seconds, everywhere. Intervals/deadlines are measured with
   `time.monotonic()`; on-disk timestamps are wall-clock epoch floats (`time.time()`).
-- **Generation**: int, starts at 1 for the first daemon spawn of a bootstrap's life, +1 per spawn.
-  Never resets while the bootstrap lives. CAS guards compare equality.
+- **Generation**: int, +1 per daemon spawn, and a property of the **service, not the bootstrap
+  process**: a (re)starting bootstrap reads any prior `state.json` and continues monotonically
+  (first-ever spawn = 1). Generation never goes backward for a service — a reset-to-1 after
+  bootstrap resurrection would break every CAS guard and the proxy supersession rule. CAS guards
+  compare equality.
 - **Priority**: int, default 0. Shutdown order is **ascending** (0 stops first); **higher priority
   = more foundational = stops last**. Start order (future) would be the reverse. **Group is a
   label only** — it filters and reports; it never affects ordering this cycle (priority does).
