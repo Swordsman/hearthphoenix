@@ -112,3 +112,59 @@ def test_stdio_loop_end_to_end():
     assert responses[0]["id"] == 1
     assert responses[1]["result"]["content"][0]["text"] == "hi"
     assert responses[2]["error"]["code"] == -32700
+
+
+def test_herd_manager_mvp(tmp_path):
+    """The herd manager from the MCP design, composed from today's parts:
+    FleetManager served over MCP — fleet commands as tools, driving real
+    bootstrap subreapers."""
+    import sys as _sys
+
+    import pytest as _pytest
+
+    if _sys.platform != "linux":
+        _pytest.skip("subreaper is Linux-only")
+
+    from hearthphoenix.fleet import FleetManager
+
+    daemon_cmd = [_sys.executable, "-c",
+                  ("import signal, sys, time\n"
+                   "signal.signal(signal.SIGTERM, lambda s, f: sys.exit(0))\n"
+                   "while True: time.sleep(0.1)\n")]
+    fleet = FleetManager(tmp_path / "fleet")
+    herd = McpWorkerServer(fleet)
+    try:
+        tool_names = [t["name"] for t in rpc(herd, "tools/list")["result"]["tools"]]
+        for expected in ("launch", "restart", "status", "status_all",
+                         "stop", "stop_all", "services"):
+            assert expected in tool_names
+
+        resp = rpc(herd, "tools/call",
+                   {"name": "launch",
+                    "arguments": {"name": "svc", "daemon_cmd": daemon_cmd,
+                                  "graceful_timeout": 2.0}})
+        assert resp["result"]["isError"] is False
+        fleet.get("svc").wait_for_daemon(timeout=10)
+
+        status = json.loads(rpc(herd, "tools/call",
+                                {"name": "status",
+                                 "arguments": {"name": "svc"}}
+                                )["result"]["content"][0]["text"])
+        assert status["daemon_alive"] is True
+
+        new_pid = json.loads(rpc(herd, "tools/call",
+                                 {"name": "restart",
+                                  "arguments": {"name": "svc"}}
+                                 )["result"]["content"][0]["text"])
+        assert new_pid != status["daemon_pid"]
+
+        resp = rpc(herd, "tools/call",
+                   {"name": "stop", "arguments": {"name": "svc"}})
+        assert resp["result"]["isError"] is False
+        assert not fleet.get("svc").daemon_alive()
+    finally:
+        for name in fleet.services():
+            h = fleet.get(name)
+            if h.proc is not None and h.proc.poll() is None:
+                h.proc.kill()
+                h.proc.wait()

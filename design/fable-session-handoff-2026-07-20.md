@@ -79,11 +79,14 @@
    .worker and the next tools/list reflects it), tools/call with worker
    exceptions as isError tool results, private/unknown tool rejection.
    CLI: `python -m hearthphoenix.mcp_server MODULE:CLASS`. 10 tests.
-   Remaining: herd manager = McpWorkerServer(FleetManager(root)) works
-   in principle TODAY (fleet methods become tools) — verify tool
-   schemas for its dict returns are acceptable, add status-filter
-   convenience methods if wanted; emit notifications/tools/list_changed
-   from the supervisor's hotswap path when schema_fingerprint changes.
+   Herd manager MVP VERIFIED: test_herd_manager_mvp proves
+   McpWorkerServer(FleetManager(root)) end-to-end — launch/status/
+   restart/stop of real bootstrap subreapers via MCP tools/call.
+   Remaining polish: status-filter convenience methods
+   (status-running/-error etc. from the design) if wanted; emit
+   notifications/tools/list_changed from the supervisor's hotswap
+   path when schema_fingerprint changes; ordered shutdown respecting
+   group priorities.
 
 4. **Housekeeping:** PLAN.md phases 1-3 largely exist in code; reconcile
    PLAN.md / PHASE2_CHECKLIST.md against reality (checklist's contract
