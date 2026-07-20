@@ -244,7 +244,11 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 
 - `class FleetHealthLoop`: composes `FleetManager` with per-service checks. Runs as a blocking
   loop (`run()`) with a `stop()` for tests; the CLI runs it in the foreground
-  (`hearthphoenix fleet watch`).
+  (`hearthphoenix fleet watch`). `run()` exits cleanly on SIGTERM/SIGINT (it deploys as a fleet
+  service itself).
+- **Single-watcher rule:** the loop claims `watch.lock` in the fleet root (procid-stamped,
+  stale-claimable — the same lock helper as `owner.lock`); a second loop on the same root refuses
+  to start. Two issuers of health restarts would be dual command authority.
 - **Check sources, in precedence order:** (1) programmatic — `register(name, check)` where
   `check` is a `hearthphoenix.health.HealthCheck` or any `() -> HealthResult` callable;
   (2) declarative — the `health` spec in the service's `meta.json`; (3) default — pid-alive.
@@ -253,7 +257,8 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   - `{"type": "heartbeat-file", "path": str, "max_age": float}` — healthy iff file mtime is
     within `max_age` seconds.
   - `{"type": "cmd", "argv": [str, ...], "timeout": float}` — healthy iff the command exits 0
-    within timeout. Probe commands also receive `HEARTPHOENIX_BOOTSTRAP_STATE` in env.
+    within timeout. Probe commands also receive `HEARTPHOENIX_BOOTSTRAP_STATE` in env and run
+    with cwd = the service dir.
   - Trust boundary: `meta.json` (including `cmd` probe argv) is trusted input — it lives inside
     the `0700` fleet root and probes run with the watch loop's privileges. Nothing outside the
     fleet root's owner can define probes.
