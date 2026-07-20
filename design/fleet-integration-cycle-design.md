@@ -60,10 +60,18 @@ existing `WorkerLifecycle` injection seam.** Three pieces:
 3. **Adoption protocol.** On `BootstrapLifecycle.spawn()`:
    - state file shows bootstrap alive + daemon running + procid matches → attach
      (`BootstrapHandle.attach`), return proxy at current generation. No process is spawned.
-   - bootstrap alive + daemon held-dead → send FIFO `spawn`, wait for a new generation, return proxy.
+   - bootstrap alive + daemon `held-dead` **or `stopped`** → send FIFO `spawn`, wait for a new
+     generation, return proxy.
    - bootstrap dead → kill any orphaned daemon process group via the `pgid` recorded in the state
      file (SIGTERM, escalate SIGKILL), then launch a fresh bootstrap, return proxy.
-   All transitions are logged at INFO.
+   `spawn()` blocks until the daemon is observed via `wait_for_daemon` (timeout param, default
+   10.0 s) and raises `BootstrapError` on timeout — Supervisor must never receive a proxy for a
+   daemon that never came up. All transitions are logged at INFO.
+   - **Owner lock (single-policy-authority enforcement):** the run_dir contains `owner.lock`
+     holding the owning process's procid (pid + start_jiffies), written atomically. `spawn()`/
+     attach claims it; a lock whose procid is dead is stale and claimable (reconcile-on-connect);
+     a lock whose procid is alive and is not the caller → `BootstrapError`. Two Supervisors can
+     therefore never adopt the same bootstrap.
 
 ### Single-restart-authority invariant (normative)
 
@@ -145,7 +153,15 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   `{"cmd": "restart", "expect_generation": <its own generation>}` to the FIFO. Its generation is
   readable from the state file. This is the piscesdb-shaped canonical use case.
 - FIFO commands: `restart`, `stop`, `spawn` (existing), all gaining optional `expect_generation`.
-  Oversized/malformed lines logged and discarded (§3.4).
+  Oversized/malformed lines logged and discarded (§3.4). `spawn` and `restart` with no argv reuse
+  the stored daemon argv; a custom-argv `spawn` must fit the PIPE_BUF line limit (long argv
+  belongs in a wrapper script, not the FIFO).
+- **Permissions:** run/service directories are created `0700` — FIFO write access is daemon
+  control, so it must not be group/world writable.
+- **Logging semantics note:** the daemon inherits the bootstrap's stdio, which `launch()` routes
+  to `run_dir/bootstrap.log` — so a supervised worker's stdout/stderr lands there rather than
+  wherever direct-Popen supervision sent it. This behavior change is documented in AGENTS.md
+  (§4.9); transports are unaffected (separate channels).
 
 ### 4.2 BootstrapHandle / procid (`bootstrap_handle.py`)
 
@@ -205,6 +221,15 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 - Writes per-service `health.json` (atomic) in the service dir:
   `{"status": "healthy"|"unhealthy"|"degraded", "consecutive_failures": int, "last_check": float,
   "generation": int}`. `status_*`/`health_all` read it; absence = not watched.
+- **Authority rule:** the loop reads `respawn` from the state file; for `hold`-mode services it is
+  **report-only** — it writes `health.json` but never issues restarts (the attached Supervisor is
+  the restart authority; commanding a restart from the loop would recreate dual authority).
+  Auto-restart applies to `auto`-mode services only.
+- **Degraded persistence and re-arm:** `degraded` persists on disk in `health.json` across health-
+  loop restarts (reconcile-on-connect: the loop honors an existing `degraded` on startup, though
+  the in-memory `CrashLoopDetector` window resets). Any **observed generation change** while
+  degraded re-arms the service: degraded clears, counters reset. This is the concrete mechanism
+  by which a manual `fleet restart` re-enables a degraded service.
 
 ### 4.6 Unified CLI (new `hearthphoenix/cli.py`, `hearthphoenix/__main__.py`)
 
@@ -221,6 +246,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
   - `hearthphoenix herd --root DIR` → `McpWorkerServer(FleetManager(root)).serve()` on stdio —
     the herd manager becomes launchable as a real MCP server.
 - Exit codes: 0 success, 1 operational failure, 2 usage error (argparse default).
+- `--root` defaults to `$HEARTPHOENIX_FLEET_ROOT` when set; explicit flag wins; neither present →
+  usage error for fleet/herd subcommands.
+- `pyproject.toml` project version gets a **minor** bump alongside the new entry point.
 
 ### 4.7 Adaptive-translation per-adapter I/O contracts (stage-3 validation half)
 
@@ -283,6 +311,10 @@ Required coverage (beyond per-module unit tests):
 10. **I/O contracts** — inbound/outbound violation raises with context; `HEARTPHOENIX_CONTRACTS=off`
     disables; sexpr-transform interplay (contracts gate transform output) when pisces present.
 11. **Self-restart e2e** (§4.8).
+12. **Owner lock** — second Supervisor attaching to an owned run_dir fails; stale lock (dead
+    owner procid) is claimable.
+13. **Hold-mode report-only** — health loop never issues restarts for a `hold`-mode service; it
+    still records `health.json`.
 
 Full suite (`python -m pytest tests/`) must be green at cycle end, including integration.
 
@@ -290,7 +322,10 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
 
 - **Env-var prefix is `HEARTPHOENIX_`** — no TH; matches the existing quirk
   (`HEARTPHOENIX_CONTRACTS` etc.). New: `HEARTPHOENIX_BOOTSTRAP_FIFO`,
-  `HEARTPHOENIX_BOOTSTRAP_STATE`.
+  `HEARTPHOENIX_BOOTSTRAP_STATE`, `HEARTPHOENIX_FLEET_ROOT` (CLI default root).
+- **Ownership**: `owner.lock` in a run_dir names the sole policy authority by procid; staleness is
+  defined as "procid no longer alive", checked at claim time (reconcile-on-connect).
+- **Directory permissions**: run/service dirs `0700`.
 - **Timeouts/intervals**: float seconds, everywhere.
 - **Generation**: int, starts at 1 for the first daemon spawn of a bootstrap's life, +1 per spawn.
   Never resets while the bootstrap lives. CAS guards compare equality.
@@ -320,6 +355,8 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
 - `Supervisor.update()` → `McpWorkerServer.swap_worker` wiring (needs a production MCP-transport
   worker first).
 - Parallel-within-tier shutdown; service start-ordering.
+- `wrap_worker(bootstrap_run_dir=...)` convenience sugar (construct `BootstrapLifecycle`
+  explicitly this cycle).
 - Windows/macOS support beyond existing best-effort.
 
 ## 8. Open questions
