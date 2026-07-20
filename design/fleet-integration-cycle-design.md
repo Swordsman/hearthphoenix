@@ -175,6 +175,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 - `launch()` gains `respawn="auto"` passthrough.
 - New: `generation() -> int`, and `restart(...)`/`stop(...)` gain optional
   `expect_generation: int | None`.
+- New: `wait_for_generation(n: int, timeout: float = 10.0) -> int` — blocks until the state
+  file's generation is ≥ n; PID-reuse-proof successor waiting. `restart()`/`spawn()` paths use it
+  instead of the `wait_for_daemon(exclude_pid=...)` idiom (which stays for back-compat).
 - Existing `attach`, `daemon_alive` (procid-checked), `wait_for_daemon` unchanged.
 
 ### 4.3 BootstrapLifecycle + proxy (new `hearthphoenix/bootstrap_lifecycle.py`)
@@ -215,7 +218,9 @@ services — the pattern is documented as the official answer to PLAN.md open qu
     `status_all()` views per the status model (§6 conventions).
   - `shutdown(timeout=15.0)` — ordered shutdown: ascending priority order (priority 0 stops
     first; higher = more foundational = stops last); within a tier, sequential by service name
-    (determinism over speed; parallel tiers out of scope).
+    (determinism over speed; parallel tiers out of scope). The existing `stop_all()` remains the
+    **unordered emergency stop**; the ordered-vs-emergency distinction is stated in both
+    docstrings, which double as the MCP tool descriptions agents read.
   - `health_all()` — aggregate latest health results (reads per-service `health.json`, §4.5).
 - **Unified status payload:** `status(name)` returns the existing fields plus `generation`,
   `respawn`, `group`, `priority`, `health` (contents of `health.json`, or null), and the computed
@@ -301,11 +306,18 @@ services — the pattern is documented as the official answer to PLAN.md open qu
 
 ### 4.8 Self-restart e2e (piscesdb-shaped canonical consumer)
 
-- Example under `examples/`: a daemon that, on a trigger (e.g. receiving a line on stdin or a
-  marker file appearing), reads `HEARTPHOENIX_BOOTSTRAP_FIFO`/generation and requests its own
-  restart with the CAS guard.
+- Example under `examples/`: a daemon that, on a trigger, reads
+  `HEARTPHOENIX_BOOTSTRAP_FIFO`/generation and requests its own restart with the CAS guard.
+  The trigger is a **marker file appearing** — it cannot be stdin, because the bootstrap spawns
+  daemons with `stdin=DEVNULL`.
 - Integration test: daemon under auto-mode bootstrap requests self-restart → new generation
   observed, old process group fully gone, tree intact, `restarts` incremented, reaped recorded.
+
+### 4.9a Package surface
+
+New public API (`BootstrapLifecycle`, `BootstrapProcessProxy`, `FleetHealthLoop`,
+`register_io_contract`, …) is exported from `hearthphoenix/__init__.py` per the existing export
+convention.
 
 ### 4.9 Docs reconciliation
 
@@ -341,7 +353,8 @@ Required coverage (beyond per-module unit tests):
 7. **Launch mutex** — concurrent duplicate launches: one wins, one errors.
 8. **Ordered shutdown** — mixed priorities stop in ascending order.
 9. **CLI smoke** — `hearthphoenix fleet launch/status/watch`, `herd` handshake over stdio
-   (subprocess-driven, integration).
+   (subprocess-driven, integration). Includes asserting the generated MCP tool schemas for
+   new/changed FleetManager signatures (list/dict params, filter methods).
 10. **I/O contracts** — inbound/outbound violation raises with context; `HEARTPHOENIX_CONTRACTS=off`
     disables; sexpr-transform interplay (contracts gate transform output) when pisces present.
 11. **Self-restart e2e** (§4.8).
@@ -397,6 +410,8 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
 - `wrap_worker(bootstrap_run_dir=...)` convenience sugar (construct `BootstrapLifecycle`
   explicitly this cycle).
 - Windows/macOS support beyond existing best-effort.
+- `bootstrap.log` rotation — the log grows unbounded under an immortal bootstrap; documented in
+  readme-docs as an operator concern (logrotate with copytruncate).
 
 ## 8. Open questions
 
