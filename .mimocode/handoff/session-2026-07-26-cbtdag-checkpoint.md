@@ -133,6 +133,30 @@ often "too old."
 4. **Optional chunks.** Joe said build everything, so `io-contracts` (2) and `herd`
    (2) are in. Noted only because they are the droppable ones if scope needs cutting.
 
+## Dispatch mechanics (decided, not yet exercised)
+
+Load the **cbtdag** skill and follow Phase 2 (`executor.md`) on resume; re-brief via
+`build_briefing.md` since this counts as resuming after a pause.
+
+Worker observability — never fire-and-forget, one worker per work order:
+
+- Every worker writes `design/.cbtdag/work-orders/{task_id}.result.md` with
+  `STATUS: done|stuck`, per-file summary, the real pytest summary line, and any
+  contract ambiguity found. The work orders already instruct this.
+- `ds` workers get the output pipes so reasoning and spend stay visible:
+  `ds --session S.jsonl -m flash --persist off --max-turns 200 --out O --think-out T
+  --usage-out U --raw R --context <work-order>.md "<task>"`. Never `capture_output`.
+- The work-order folder doubles as the comm channel: a `NOTES.md` a worker checks
+  lets the executor say "stop, we need to talk" with no infrastructure.
+- 9 concurrent W1 workers share one working tree. Every work order declares
+  **Artifacts you own (write only these)** and the chunking is near file-disjoint
+  (bootstrap.py / lockfile.py / bootstrap_lifecycle.py / fleet.py / fleet_health.py /
+  cli.py / mcp_schema.py / wrappers/ / examples/). Chosen over 9 git worktrees
+  deliberately — disjoint files beat a 9-way merge. Commit at each wave boundary.
+- Worker failure → load `worker_autonomy.md` FIRST. Ask the worker what happened
+  before re-dispatching; suspect the contract before the worker. Never fix a
+  worker's job yourself.
+
 ## Do not repeat
 
 - Do not `init` the DAG state yet (`cbtdag-cli.py init`) — no worker has run, and
