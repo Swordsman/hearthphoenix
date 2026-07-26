@@ -1,5 +1,7 @@
 # Bootstrap Subreaper Pattern
 
+**Status: Implemented** — `hearthphoenix/bootstrap.py` (195 lines), tests in `tests/test_bootstrap.py`. CLI: `python -m hearthphoenix.bootstrap --fifo F --state S -- CMD...`
+
 ## Problem
 
 Any supervised process that needs to self-restart (or be restarted by its children) kills its entire process tree when it dies. This affects every managed daemon in the fleet — xylem, agent terminals, MCP servers, anything that agents can trigger a restart on.
