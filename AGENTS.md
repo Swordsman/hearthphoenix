@@ -10,6 +10,10 @@
 - **License:** MIT
 - **Build system:** [hatchling](https://hatch.pypa.io/)
 
+## Development Principles
+
+- **Substance > performance, accuracy > speed.** Root cause: optimizing for speed over accuracy in initial actions, and performance over substance in analysis. Preventive action: before acting on any system-state question, write one sentence: "The question asks X, which requires Y, and this command produces Z." If Z doesn't match Y, find a different command.
+
 ## Core Architecture
 
 ```
