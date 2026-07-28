@@ -285,3 +285,74 @@
 
   (update c41 :status corrected :conf 1.0)
   (add (claim c62 (coherent r8-after-interrupted-edit) :by assistant :src t37)))
+
+; ── Δ12  context-wash pass 6 yield ─────────────────────────────────────────
+(delta :turn 38
+  (update a17 :status done)
+  (update a13 :status done)
+  (update a18 :status done)
+  (update a11 :status done)
+  (add (claim c63 (pushed hearthphoenix-handoff-and-wno) :by assistant :src t38))
+
+  ; provenance fidelity caveat on this very file
+  (add (claim c64 (approximate wno-turn-indices) :by assistant :src t38))
+  (add (edge (about c64 c33)))
+
+  ; deliberate non-fix, recorded so it is not re-litigated
+  (add (decision d11 (keep handoff-filename-despite-date-mismatch)
+       :status frozen :by assistant :src t38))
+  (add (edge (answers d11 q11)))
+  (add (question q11 (rename mismatched-handoff-file) :status answered :by assistant :src t38))
+  (add (edge (about d11 c30)))
+
+  (add (claim c65 (unpushed parent-repo-still) :by assistant :src t38))
+  (add (edge (supports c65 c29))))
+
+; ── Δ13  context-wash pass 7 yield ─────────────────────────────────────────
+(delta :turn 39
+  ; verified rather than assumed: the checkpoint survived to GitHub
+  (add (claim c66 (present-on-github work-orders-26) :by assistant :src t39))
+  (add (claim c67 (present-on-github handoff-and-wno) :by assistant :src t39))
+  (add (edge (supports c66 d7))) ; kimi reads via github, so this is the critical path
+
+  ; stale pointers had a consequence nobody had named
+  (add (claim c68 (recorded-stale parent-hearthphoenix-pointer pre-pull-commit)
+       :by assistant :src t39))
+  (add (claim c69 (yields fresh-clone hearthphoenix-without-work-orders)
+       :by assistant :src t39))
+  (add (edge (supports c68 c69)))
+  (add (edge (depends c69 d7)))
+  (add (action a19 (advance submodule-pointers) :status done :by assistant :src t39))
+  (add (edge (answers a19 c68)))
+  (update c28 :status corrected :conf 1.0)
+
+  ; the remaining parent decision, sharpened
+  (add (claim c70 (blocks-github-congruence unpushed-parent) :by assistant :src t39))
+  (add (edge (motivates c70 q5))))
+
+; ── Δ14  context-wash pass 8 yield ─────────────────────────────────────────
+(delta :turn 40
+  (update q9 :status answered)
+  (add (claim c71 (runs freshen-sh cron-4x-daily) :by assistant :src t40)) ; 3,9,15,21
+  (add (claim c72 (runs hermes-watchdog every-minute-no-git) :by assistant :src t40))
+  (add (claim c73 (absent scheduled-tasks-json) :by assistant :src t40))
+  (add (edge (contradicts c73 c43)))
+  (update c43 :status corrected :conf 1.0)
+
+  ; the 163-commit backlog, properly diagnosed
+  (add (claim c74 (attempts freshen-sh git-push) :by assistant :src t40))
+  (add (edge (contradicts c74 c15)))
+  (add (claim c75 (silences freshen-sh push-failure-via-devnull-or-true)
+       :by assistant :src t40))
+  (add (edge (supports c75 c74)))
+  (add (claim c76 (coincides last-successful-push orphan-gitlink-commit)
+       :conf 1.0 :by assistant :src t40)) ; origin/master tip = bd1bd95, 2026-06-09
+  (add (claim c77 (unproven push-failure-mechanism) :conf 1.0 :by assistant :src t40))
+  (add (edge (contradicts c77 c76))) ; correlation exact, causation not established
+  (add (claim c78 (succeeds parent-push-now-dry-run) :by assistant :src t40))
+  (add (edge (supports c78 a12)))
+  (add (action a20 (unsilence freshen-sh-push-failures) :status todo :by assistant :src t40))
+  (add (edge (motivates c75 a20)))
+  (add (claim c79 (explains broken-submodule-foreach drifted-pointers)
+       :conf 0.8 :by assistant :src t40))
+  (add (edge (supports c14 c79))))
