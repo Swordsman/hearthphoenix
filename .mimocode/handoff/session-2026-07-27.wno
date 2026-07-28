@@ -437,3 +437,17 @@
   (add (claim c98 (unvalidated design-spec-body 509-lines) :by assistant :src t46))
   (add (claim c99 (stale published-artifact-allocation) :by assistant :src t46))
   (add (claim c100 (unpushed parent-repo-3-real-commits) :by assistant :src t46)))
+
+; ── Δ18  gated pass 13 ─────────────────────────────────────────────────────
+(delta :turn 48
+  ; verified, not assumed: the one-working-tree decision is safe
+  (add (claim c101 (zero-contested output-artifacts-within-every-wave)
+       :by assistant :src t48))
+  (add (edge (supports c101 d6)))
+  (add (claim c102 (validated single-working-tree-over-nine-worktrees)
+       :by assistant :src t48))
+  (add (edge (supports c101 c102)))
+  ; tonight's cron run differs in kind from the previous 163
+  (add (claim c103 (will-stage-83-pointers next-freshen-run) :by assistant :src t48))
+  (add (edge (depends c103 a5))) ; submodule foreach works again
+  (add (edge (about c103 q5))))
