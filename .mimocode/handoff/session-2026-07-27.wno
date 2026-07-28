@@ -419,3 +419,21 @@
 
   (update a17 :status done)
   (add (claim c95 (committed naming-doctrine-section) :by assistant :src t44)))
+
+; ── Δ17  wash criterion tightened; gated pass ──────────────────────────────
+; Standing set now GATED on importance: only items IMPORTANT and/or USEFUL
+; and/or otherwise worth acting on. Ungated novelty scraping never terminates,
+; because a context window always contains something unmentioned.
+(delta :turn 46
+  (add (constraint k12 (gates wash-question-set importance-not-mere-novelty)
+       :strength hard :by user :src t46))
+  (add (claim c96 (never-terminates ungated-novelty-wash) :by user :src t46))
+  (add (edge (motivates c96 k12)))
+  (add (claim c97 (scraped late-passes low-value-trivia) :by assistant :src t46))
+  (add (edge (supports c97 c96)))
+  (add (decision d13 (ignore mislabeled-commit-419962c) :status frozen :by user :src t46))
+
+  ; gated yield: only what a next session would actually act on
+  (add (claim c98 (unvalidated design-spec-body 509-lines) :by assistant :src t46))
+  (add (claim c99 (stale published-artifact-allocation) :by assistant :src t46))
+  (add (claim c100 (unpushed parent-repo-3-real-commits) :by assistant :src t46)))
