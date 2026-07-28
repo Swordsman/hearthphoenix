@@ -383,3 +383,39 @@
   (add (claim c85 (would-have-added this-cycle three-more-typoed-vars)
        :by assistant :src t41))
   (add (edge (motivates c85 d12))))
+
+; ── Δ16  context-wash pass 10 yield ────────────────────────────────────────
+(delta :turn 44
+  ; BUILD HAZARD, fixed: renaming the env prefix edited the design spec, which
+  ; silently invalidated the DAG's reconciliation claim and every work order header.
+  (add (claim c86 (invalidated env-rename dag-spec-commit-claim) :by assistant :src t44))
+  (add (edge (depends c86 d12)))
+  (add (claim c87 (cited work-orders-26 stale-spec-commit) :by assistant :src t44))
+  (add (edge (supports c86 c87)))
+  (add (claim c88 (would-read worker-fetching-stale-spec old-env-var-names)
+       :by assistant :src t44))
+  (add (edge (motivates c87 c88)))
+  (add (action a23 (advance dag-spec-commit-to-272ff8d) :status done :by assistant :src t44))
+  (add (action a24 (regenerate work-orders-after-spec-commit-fix) :status done
+       :by assistant :src t44))
+  (add (constraint k11 (requires spec-edit dag-spec-commit-advance)
+       :strength hard :by assistant :src t44))
+  (add (edge (motivates c86 k11)))
+  (add (claim c89 (sole-drift-field dag-metadata-spec-commit) :by assistant :src t44))
+
+  ; honest limit on the design-spec audit
+  (add (claim c90 (audited design-spec structure-only) :by assistant :src t44))
+  (add (claim c91 (unverified design-spec rule1-zero-semantic-loss) :by assistant :src t44))
+  (add (claim c92 (unverified design-spec rule2-standalone-reconstructability)
+       :by assistant :src t44))
+  (add (edge (contradicts c90 c91)))
+  (add (question q12 (validate design-spec-body-509-lines) :status open :by user :src t43))
+
+  ; §6 claims single authority but 5 of 17 conventions live elsewhere
+  (add (claim c93 (claims-authority spec-section-6 all-conventions) :by assistant :src t44))
+  (add (claim c94 (located five-conventions section-2-4.0-and-agents-md)
+       :by assistant :src t44))
+  (add (edge (contradicts c94 c93)))
+
+  (update a17 :status done)
+  (add (claim c95 (committed naming-doctrine-section) :by assistant :src t44)))

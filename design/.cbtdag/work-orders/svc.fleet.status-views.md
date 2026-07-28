@@ -1,6 +1,6 @@
 # Work Order: `svc.fleet.status-views`
 
-> Generated from `fleet-integration-cycle` dag.json (spec commit `b39a342`). This file is the complete brief. You do not need the DAG, the design spec, or any other task.
+> Generated from `fleet-integration-cycle` dag.json (spec commit `272ff8d`). This file is the complete brief. You do not need the DAG, the design spec, or any other task.
 
 ## Task
 **ID**: `svc.fleet.status-views`
