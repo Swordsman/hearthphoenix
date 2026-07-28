@@ -45,7 +45,7 @@ class PipeAdapter(InterfaceAdapter):
 
     def configure(self) -> dict[str, str]:
         return {
-            "HEARTPHOENIX_TRANSPORT": "pipe_adapter",
+            "HEARTH_PHOENIX_TRANSPORT": "pipe_adapter",
         }
 
     def start(self) -> None:

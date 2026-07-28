@@ -40,7 +40,7 @@ These are what your work must satisfy. Downstream tasks are being built in paral
 **Type**: interface
 **Scope**: internal | **Maturity**: provisional
 **Consumer**: `xlate.io.enforcement`
-**Contract hash**: `45840b0c0b6315dc`
+**Contract hash**: `d990ddbd1fa570fa`
 **Verification**: test_assertion
 
 **Signature**:
@@ -53,7 +53,7 @@ input: translate() looks up and runs ALL inbound predicates (in registration ord
 - predicate is (message:dict)->bool; False or raise = violation
 - multiple predicates per (adapter,direction) all must pass, in registration order
 - re-registering (adapter,direction,name) replaces that predicate
-- HEARTPHOENIX_CONTRACTS=off skips all enforcement
+- HEARTH_PHOENIX_CONTRACTS=off skips all enforcement
 
 **Side Effects**:
 - none (registration is process-local state)
@@ -71,7 +71,7 @@ _This task has no upstream dependencies._
 ## Semantic Conventions
 Authoritative interpretations for this project. Do not guess or substitute your own -- a component can be individually correct and still be mutually anti-symmetric with its neighbours if it invents a convention.
 
-- **env-prefix**: All environment variables use the HEARTPHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTPHOENIX_BOOTSTRAP_FIFO, HEARTPHOENIX_BOOTSTRAP_STATE, HEARTPHOENIX_FLEET_ROOT (CLI default root).
+- **env-prefix**: All environment variables use the HEARTH_PHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTH_PHOENIX_BOOTSTRAP_FIFO, HEARTH_PHOENIX_BOOTSTRAP_STATE, HEARTH_PHOENIX_FLEET_ROOT (CLI default root).
 - **timeouts**: All timeouts/intervals are float seconds. Intervals/deadlines are measured with time.monotonic(); on-disk timestamps are wall-clock epoch floats (time.time()).
 - **atomic-files**: state/meta/health JSON files are always written atomically (temp file + os.rename in the same directory). Reader robustness: every reader treats a missing or unparseable file -- or a missing directory, including the fleet root itself -- as 'absent' plus a logged warning, never an exception that propagates. A corrupt hand-edited meta.json must not crash the watch loop or a status call.
 - **run-dir-layout**: Per-service run dir (0700) holds: fifo (command channel), state.json (bootstrap-owned), meta.json (operator/launch-owned: group, priority, health spec, resurrection record), health.json (watch-loop-owned), owner.lock (policy-authority claim), bootstrap.log (bootstrap+daemon stdio). The fleet root additionally holds watch.lock (single-watcher claim). Every JSON file has exactly one writing component; the log is the deliberate exception, shared by bootstrap and daemon via an inherited append-mode fd.

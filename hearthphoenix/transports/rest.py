@@ -23,8 +23,8 @@ class RestTransport(Transport):
 
     def configure(self) -> dict[str, str]:
         return {
-            "HEARTPHOENIX_TRANSPORT": "rest",
-            "HEARTPHOENIX_REST_PORT": str(self.port),
+            "HEARTH_PHOENIX_TRANSPORT": "rest",
+            "HEARTH_PHOENIX_REST_PORT": str(self.port),
         }
 
     def on_supervisor_start(self) -> None:

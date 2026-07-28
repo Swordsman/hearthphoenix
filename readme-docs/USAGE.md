@@ -493,15 +493,15 @@ s["per_operation_guarantees"] # per-op guarantee levels
 
 ```bash
 # Disable contract checking (useful in development)
-export HEARTPHOENIX_CONTRACTS=0
+export HEARTH_PHOENIX_CONTRACTS=0
 
 # Structured JSON logging (for log aggregation)
-export HEARTPHOENIX_LOG_FORMAT=json
-export HEARTPHOENIX_LOG_LEVEL=DEBUG
+export HEARTH_PHOENIX_LOG_FORMAT=json
+export HEARTH_PHOENIX_LOG_LEVEL=DEBUG
 
 # Text logging (default, human-readable)
-export HEARTPHOENIX_LOG_FORMAT=text
-export HEARTPHOENIX_LOG_LEVEL=INFO
+export HEARTH_PHOENIX_LOG_FORMAT=text
+export HEARTH_PHOENIX_LOG_LEVEL=INFO
 ```
 
 ### Programmatic Logging

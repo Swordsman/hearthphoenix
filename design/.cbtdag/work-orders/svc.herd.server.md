@@ -39,7 +39,7 @@ These are what your work must satisfy. Downstream tasks are being built in paral
 **Type**: interface
 **Scope**: boundary | **Maturity**: frozen
 **Consumer**: `svc.cli.subcommands-mcp-herd`
-**Contract hash**: `2a5aff1061c3200b`
+**Contract hash**: `1ce3400cc534467c`
 **Verification**: test_assertion
 
 **Signature**:
@@ -49,7 +49,7 @@ input: hearthphoenix herd --root DIR resolves root then calls the serve entry
 ```
 
 **Invariants**:
-- herd requires a resolvable root (explicit --root or HEARTPHOENIX_FLEET_ROOT), else usage error (exit 2)
+- herd requires a resolvable root (explicit --root or HEARTH_PHOENIX_FLEET_ROOT), else usage error (exit 2)
 - serve speaks the MCP stdio handshake
 
 **Side Effects**:
@@ -61,8 +61,8 @@ input: hearthphoenix herd --root DIR resolves root then calls the serve entry
   - expect: `{'action': 'serve', 'transport': 'stdio', 'handshake': 'ok'}`
   - note: happy path: herd serves and handshakes
 - **herd-no-root**
-  - given: `{'argv': ['herd'], 'env_HEARTPHOENIX_FLEET_ROOT': None}`
-  - expect **error**: `{'type': 'usage-error', 'exit_code': 2, 'reason': 'no --root and no HEARTPHOENIX_FLEET_ROOT'}`
+  - given: `{'argv': ['herd'], 'env_HEARTH_PHOENIX_FLEET_ROOT': None}`
+  - expect **error**: `{'type': 'usage-error', 'exit_code': 2, 'reason': 'no --root and no HEARTH_PHOENIX_FLEET_ROOT'}`
   - note: error case: unresolved root is a usage error
 
 **Notes**: Boundary herd->cli. Frozen (spec 4.6).
@@ -91,7 +91,7 @@ input: McpWorkerServer(FleetManager(root)) exposes those tools over stdio
 ## Semantic Conventions
 Authoritative interpretations for this project. Do not guess or substitute your own -- a component can be individually correct and still be mutually anti-symmetric with its neighbours if it invents a convention.
 
-- **env-prefix**: All environment variables use the HEARTPHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTPHOENIX_BOOTSTRAP_FIFO, HEARTPHOENIX_BOOTSTRAP_STATE, HEARTPHOENIX_FLEET_ROOT (CLI default root).
+- **env-prefix**: All environment variables use the HEARTH_PHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTH_PHOENIX_BOOTSTRAP_FIFO, HEARTH_PHOENIX_BOOTSTRAP_STATE, HEARTH_PHOENIX_FLEET_ROOT (CLI default root).
 - **timeouts**: All timeouts/intervals are float seconds. Intervals/deadlines are measured with time.monotonic(); on-disk timestamps are wall-clock epoch floats (time.time()).
 - **atomic-files**: state/meta/health JSON files are always written atomically (temp file + os.rename in the same directory). Reader robustness: every reader treats a missing or unparseable file -- or a missing directory, including the fleet root itself -- as 'absent' plus a logged warning, never an exception that propagates. A corrupt hand-edited meta.json must not crash the watch loop or a status call.
 - **run-dir-layout**: Per-service run dir (0700) holds: fifo (command channel), state.json (bootstrap-owned), meta.json (operator/launch-owned: group, priority, health spec, resurrection record), health.json (watch-loop-owned), owner.lock (policy-authority claim), bootstrap.log (bootstrap+daemon stdio). The fleet root additionally holds watch.lock (single-watcher claim). Every JSON file has exactly one writing component; the log is the deliberate exception, shared by bootstrap and daemon via an inherited append-mode fd.

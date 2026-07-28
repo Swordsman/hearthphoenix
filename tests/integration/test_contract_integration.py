@@ -112,7 +112,7 @@ def _write_contract_worker(
             signal.signal(signal.SIGTERM, _on_term)
 
             hb_path = os.environ.get(
-                "HEARTPHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r}
+                "HEARTH_PHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r}
             )
 
             while True:
@@ -460,7 +460,7 @@ def test_non_workercontract_worker_unaffected(tmp_path: Path) -> None:
             signal.signal(signal.SIGTERM, _on_term)
 
             hb_path = os.environ.get(
-                "HEARTPHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r}
+                "HEARTH_PHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r}
             )
 
             while True:

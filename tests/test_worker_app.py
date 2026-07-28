@@ -17,45 +17,45 @@ from hearthphoenix.transports import (
 
 
 def test_discover_rest(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_TRANSPORT", "rest")
-    monkeypatch.setenv("HEARTPHOENIX_REST_PORT", "9999")
+    monkeypatch.setenv("HEARTH_PHOENIX_TRANSPORT", "rest")
+    monkeypatch.setenv("HEARTH_PHOENIX_REST_PORT", "9999")
     app = WorkerApp()
     transport = app._discover_transport()
     assert isinstance(transport, RestTransport)
 
 
 def test_discover_socket(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_TRANSPORT", "socket")
-    monkeypatch.setenv("HEARTPHOENIX_SOCKET_PATH", "/tmp/test.sock")
+    monkeypatch.setenv("HEARTH_PHOENIX_TRANSPORT", "socket")
+    monkeypatch.setenv("HEARTH_PHOENIX_SOCKET_PATH", "/tmp/test.sock")
     app = WorkerApp()
     transport = app._discover_transport()
     assert isinstance(transport, SocketTransport)
 
 
 def test_discover_file(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_TRANSPORT", "file")
-    monkeypatch.setenv("HEARTPHOENIX_HEARTBEAT_PATH", "/tmp/hb.json")
+    monkeypatch.setenv("HEARTH_PHOENIX_TRANSPORT", "file")
+    monkeypatch.setenv("HEARTH_PHOENIX_HEARTBEAT_PATH", "/tmp/hb.json")
     app = WorkerApp()
     transport = app._discover_transport()
     assert isinstance(transport, FileTransport)
 
 
 def test_discover_pipe(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_TRANSPORT", "pipe")
+    monkeypatch.setenv("HEARTH_PHOENIX_TRANSPORT", "pipe")
     app = WorkerApp()
     transport = app._discover_transport()
     assert isinstance(transport, PipeTransport)
 
 
 def test_discover_cli(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_TRANSPORT", "cli")
+    monkeypatch.setenv("HEARTH_PHOENIX_TRANSPORT", "cli")
     app = WorkerApp()
     transport = app._discover_transport()
     assert isinstance(transport, CliTransport)
 
 
 def test_discover_unknown_transport(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_TRANSPORT", "unknown")
+    monkeypatch.setenv("HEARTH_PHOENIX_TRANSPORT", "unknown")
     app = WorkerApp()
     with pytest.raises(RuntimeError, match="Unknown transport type"):
         app._discover_transport()

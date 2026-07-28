@@ -15,8 +15,8 @@ import uuid
 def _run_socket_daemon() -> None:
     """Run a simple echo daemon over a Unix socket or TCP."""
     use_unix = hasattr(socket, "AF_UNIX")
-    socket_path = os.environ.get("HEARTPHOENIX_SOCKET_PATH", "")
-    port_str = os.environ.get("HEARTPHOENIX_SOCKET_PORT", "")
+    socket_path = os.environ.get("HEARTH_PHOENIX_SOCKET_PATH", "")
+    port_str = os.environ.get("HEARTH_PHOENIX_SOCKET_PORT", "")
 
     if use_unix and socket_path:
         if os.path.exists(socket_path):
@@ -24,7 +24,7 @@ def _run_socket_daemon() -> None:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.bind(socket_path)
     else:
-        host = os.environ.get("HEARTPHOENIX_SOCKET_HOST", "127.0.0.1")
+        host = os.environ.get("HEARTH_PHOENIX_SOCKET_HOST", "127.0.0.1")
         port = int(port_str) if port_str else 9877
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -34,7 +34,7 @@ def _run_socket_daemon() -> None:
     s.settimeout(1.0)
 
     # Write a heartbeat file if configured
-    heartbeat_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", "")
+    heartbeat_path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH", "")
     if heartbeat_path:
         _write_heartbeat(heartbeat_path)
 
@@ -116,13 +116,13 @@ def _run_http_daemon() -> None:
         def log_message(self, fmt, *args):
             pass
 
-    port = int(os.environ.get("HEARTPHOENIX_HTTP_PORT", "9878"))
+    port = int(os.environ.get("HEARTH_PHOENIX_HTTP_PORT", "9878"))
     server = HTTPServer(("127.0.0.1", port), EchoHandler)
     server.serve_forever()
 
 
 if __name__ == "__main__":
-    mode = os.environ.get("HEARTPHOENIX_DAEMON_MODE", "socket")
+    mode = os.environ.get("HEARTH_PHOENIX_DAEMON_MODE", "socket")
     if mode == "http":
         _run_http_daemon()
     else:

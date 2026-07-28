@@ -7,7 +7,7 @@
 **Name**: Docs reconciliation + package surface (AGENTS.md, PLAN.md, readme-docs, __init__.py)
 **Wave**: 4 | **on the critical path** | **Size**: M
 
-Reconcile docs with this cycle AND export the cycle's public API. AGENTS.md - fix stale phase status (phases 1-3 done + this cycle), regenerate the module inventory (add bootstrap.py, bootstrap_handle.py, fleet.py, procid.py, mcp_schema.py, mcp_server.py, and this cycle's new modules bootstrap_lifecycle.py, lockfile.py, fleet_health.py, cli.py, wrappers/io_contracts.py), regenerate the design/ doc list, document new env vars (HEARTPHOENIX_BOOTSTRAP_FIFO/STATE, HEARTPHOENIX_FLEET_ROOT), document the unified CLI, document the run-dir layout + single-restart-authority + reconcile-on-connect principles + the bootstrap.log stdio-routing behavior change (spec 4.1). PLAN.md - mark open question 2 closed by hold-mode/adoption. design/bootstrap-subreaper-design.md - short addendum pointing here for hold mode, pgroup containment, generation/CAS, env injection. readme-docs/ - user-facing section for the unified hearthphoenix CLI (fleet, bootstrap, watch, herd) and the supervised-worker-under-bootstrap pattern; a deployment example running herd and watch as fleet services at HIGH priority (foundational -- stop last); bootstrap.log rotation as an operator concern (logrotate with copytruncate). PACKAGE SURFACE (spec 4.9a): export the new public API (BootstrapLifecycle, BootstrapProcessProxy, FleetHealthLoop, register_io_contract, ...) from hearthphoenix/__init__.py per the existing export convention (its transitive dependencies -- adoption, cli-subcommands, io-enforcement -- guarantee every exported class already exists). Verify documented interfaces match the shipped implementation.
+Reconcile docs with this cycle AND export the cycle's public API. AGENTS.md - fix stale phase status (phases 1-3 done + this cycle), regenerate the module inventory (add bootstrap.py, bootstrap_handle.py, fleet.py, procid.py, mcp_schema.py, mcp_server.py, and this cycle's new modules bootstrap_lifecycle.py, lockfile.py, fleet_health.py, cli.py, wrappers/io_contracts.py), regenerate the design/ doc list, document new env vars (HEARTH_PHOENIX_BOOTSTRAP_FIFO/STATE, HEARTH_PHOENIX_FLEET_ROOT), document the unified CLI, document the run-dir layout + single-restart-authority + reconcile-on-connect principles + the bootstrap.log stdio-routing behavior change (spec 4.1). PLAN.md - mark open question 2 closed by hold-mode/adoption. design/bootstrap-subreaper-design.md - short addendum pointing here for hold mode, pgroup containment, generation/CAS, env injection. readme-docs/ - user-facing section for the unified hearthphoenix CLI (fleet, bootstrap, watch, herd) and the supervised-worker-under-bootstrap pattern; a deployment example running herd and watch as fleet services at HIGH priority (foundational -- stop last); bootstrap.log rotation as an operator concern (logrotate with copytruncate). PACKAGE SURFACE (spec 4.9a): export the new public API (BootstrapLifecycle, BootstrapProcessProxy, FleetHealthLoop, register_io_contract, ...) from hearthphoenix/__init__.py per the existing export convention (its transitive dependencies -- adoption, cli-subcommands, io-enforcement -- guarantee every exported class already exists). Verify documented interfaces match the shipped implementation.
 
 **Scope note**: multi-doc reconciliation + readme-docs + __init__.py exports + import test
 
@@ -84,7 +84,7 @@ input: AGENTS.md documents the unified CLI and new env vars
 
 **Invariants**:
 - documented subcommands/flags match the shipped argparse
-- HEARTPHOENIX_FLEET_ROOT documented
+- HEARTH_PHOENIX_FLEET_ROOT documented
 
 **Notes**: Boundary cli->docs. Frozen. Transitively orders docs after fleet+health via the CLI surface.
 
@@ -98,7 +98,7 @@ input: AGENTS.md documents the unified CLI and new env vars
 **Signature**:
 ```
 output: I/O contracts use plain Python callables through existing DbC (handoff open question 1 closed); S-expr predicates deferred
-input: AGENTS.md / design docs note the decision and HEARTPHOENIX_CONTRACTS behavior
+input: AGENTS.md / design docs note the decision and HEARTH_PHOENIX_CONTRACTS behavior
 ```
 
 **Invariants**:
@@ -109,7 +109,7 @@ input: AGENTS.md / design docs note the decision and HEARTPHOENIX_CONTRACTS beha
 ## Semantic Conventions
 Authoritative interpretations for this project. Do not guess or substitute your own -- a component can be individually correct and still be mutually anti-symmetric with its neighbours if it invents a convention.
 
-- **env-prefix**: All environment variables use the HEARTPHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTPHOENIX_BOOTSTRAP_FIFO, HEARTPHOENIX_BOOTSTRAP_STATE, HEARTPHOENIX_FLEET_ROOT (CLI default root).
+- **env-prefix**: All environment variables use the HEARTH_PHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTH_PHOENIX_BOOTSTRAP_FIFO, HEARTH_PHOENIX_BOOTSTRAP_STATE, HEARTH_PHOENIX_FLEET_ROOT (CLI default root).
 - **timeouts**: All timeouts/intervals are float seconds. Intervals/deadlines are measured with time.monotonic(); on-disk timestamps are wall-clock epoch floats (time.time()).
 - **atomic-files**: state/meta/health JSON files are always written atomically (temp file + os.rename in the same directory). Reader robustness: every reader treats a missing or unparseable file -- or a missing directory, including the fleet root itself -- as 'absent' plus a logged warning, never an exception that propagates. A corrupt hand-edited meta.json must not crash the watch loop or a status call.
 - **run-dir-layout**: Per-service run dir (0700) holds: fifo (command channel), state.json (bootstrap-owned), meta.json (operator/launch-owned: group, priority, health spec, resurrection record), health.json (watch-loop-owned), owner.lock (policy-authority claim), bootstrap.log (bootstrap+daemon stdio). The fleet root additionally holds watch.lock (single-watcher claim). Every JSON file has exactly one writing component; the log is the deliberate exception, shared by bootstrap and daemon via an inherited append-mode fd.

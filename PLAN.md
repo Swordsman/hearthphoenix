@@ -83,7 +83,7 @@ All transports implement the `Transport` contract.
 | `PipeTransport` | stdin/stdout JSON lines | No filesystem, direct pipe |
 | `CliTransport` | Command invocation + exit codes | One-shot or polling workers |
 
-**Transport discovery:** Worker receives transport type + config via env vars (`HEARTPHOENIX_TRANSPORT=rest`, `HEARTPHOENIX_REST_PORT=...`). Worker imports the matching transport and binds to it.
+**Transport discovery:** Worker receives transport type + config via env vars (`HEARTH_PHOENIX_TRANSPORT=rest`, `HEARTH_PHOENIX_REST_PORT=...`). Worker imports the matching transport and binds to it.
 
 ---
 

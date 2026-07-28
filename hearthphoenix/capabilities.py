@@ -174,7 +174,7 @@ class CapabilityScanner:
                 "Transport detection failed; supervisor may not communicate correctly."
             )
             recommendations.append(
-                "Use `HEARTPHOENIX_TRANSPORT` environment variable or import from "
+                "Use `HEARTH_PHOENIX_TRANSPORT` environment variable or import from "
                 "`hearthphoenix.transports`."
             )
         if Capability.CONTRACT_DECLARED not in detected:
@@ -298,8 +298,8 @@ class CapabilityScanner:
     def _has_known_transport(
         self, source: str, imported_modules: set[str]
     ) -> bool:
-        # Check for HEARTPHOENIX_TRANSPORT literal in source
-        if "HEARTPHOENIX_TRANSPORT" in source:
+        # Check for HEARTH_PHOENIX_TRANSPORT literal in source
+        if "HEARTH_PHOENIX_TRANSPORT" in source:
             return True
         # Check imports from hearthphoenix.transports
         if any("hearthphoenix.transports" in mod for mod in imported_modules):

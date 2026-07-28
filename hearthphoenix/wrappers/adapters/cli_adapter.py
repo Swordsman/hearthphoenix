@@ -44,8 +44,8 @@ class CliAdapter(InterfaceAdapter):
 
     def configure(self) -> dict[str, str]:
         return {
-            "HEARTPHOENIX_TRANSPORT": "cli_adapter",
-            "HEARTPHOENIX_CLI_CMD": " ".join(self.cmd),
+            "HEARTH_PHOENIX_TRANSPORT": "cli_adapter",
+            "HEARTH_PHOENIX_CLI_CMD": " ".join(self.cmd),
         }
 
     def start(self) -> None:

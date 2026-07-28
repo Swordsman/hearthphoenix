@@ -14,9 +14,9 @@ class TestHttpAdapter:
     def test_configure(self):
         adapter = HttpAdapter("test", port=8080, host="127.0.0.1", direction=InterfaceDirection.FRONTEND)
         cfg = adapter.configure()
-        assert cfg["HEARTPHOENIX_TRANSPORT"] == "http_adapter"
-        assert cfg["HEARTPHOENIX_HTTP_PORT"] == "8080"
-        assert cfg["HEARTPHOENIX_HTTP_HOST"] == "127.0.0.1"
+        assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "http_adapter"
+        assert cfg["HEARTH_PHOENIX_HTTP_PORT"] == "8080"
+        assert cfg["HEARTH_PHOENIX_HTTP_HOST"] == "127.0.0.1"
 
     def test_direction(self):
         a = HttpAdapter("a", direction=InterfaceDirection.BACKEND)

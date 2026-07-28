@@ -109,7 +109,7 @@ def test_known_transport_env(tmp_path: Path, scanner: CapabilityScanner):
     script = tmp_path / "worker.py"
     script.write_text(
         "import os\n"
-        "transport = os.environ.get('HEARTPHOENIX_TRANSPORT', 'rest')\n"
+        "transport = os.environ.get('HEARTH_PHOENIX_TRANSPORT', 'rest')\n"
     )
     report = scanner.scan_script(script)
     assert Capability.KNOWN_TRANSPORT in report.detected

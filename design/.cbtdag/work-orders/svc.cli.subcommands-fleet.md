@@ -7,7 +7,7 @@
 **Name**: CLI fleet + bootstrap subcommands
 **Wave**: 2 | **Size**: M
 
-Wire the fleet subcommand surface (delegating to FleetManager + FleetHealthLoop): fleet launch --group --priority --respawn --health-json (and --env); new subcommands shutdown, status-running|status-stopped|status-error|status-degraded, watch [--interval N] -> FleetHealthLoop foreground. hearthphoenix bootstrap <name> --root DIR [--respawn M] -- CMD as sugar for fleet launch (the design's bootstrap <service> spelling). RAW-VS-SUGAR DISAMBIGUATION: presence of --fifo/--state selects RAW mode (delegates to bootstrap.main); otherwise the fleet sugar applies and <name> + a root (flag or $HEARTPHOENIX_FLEET_ROOT) are required. Integration smoke tests (spec 5.9): fleet launch/status/watch subprocess-driven, AND assert the generated MCP tool schemas for new/changed FleetManager signatures (list/dict params, filter methods).
+Wire the fleet subcommand surface (delegating to FleetManager + FleetHealthLoop): fleet launch --group --priority --respawn --health-json (and --env); new subcommands shutdown, status-running|status-stopped|status-error|status-degraded, watch [--interval N] -> FleetHealthLoop foreground. hearthphoenix bootstrap <name> --root DIR [--respawn M] -- CMD as sugar for fleet launch (the design's bootstrap <service> spelling). RAW-VS-SUGAR DISAMBIGUATION: presence of --fifo/--state selects RAW mode (delegates to bootstrap.main); otherwise the fleet sugar applies and <name> + a root (flag or $HEARTH_PHOENIX_FLEET_ROOT) are required. Integration smoke tests (spec 5.9): fleet launch/status/watch subprocess-driven, AND assert the generated MCP tool schemas for new/changed FleetManager signatures (list/dict params, filter methods).
 
 **Scope note**: argparse wiring + raw/sugar disambiguation + bootstrap sugar + smoke tests + MCP schema assertion
 
@@ -42,7 +42,7 @@ These are what your work must satisfy. Downstream tasks are being built in paral
 **Type**: behavioral
 **Scope**: boundary | **Maturity**: frozen
 **Consumer**: `docs.reconcile.all`
-**Contract hash**: `1c78be15021239ad`
+**Contract hash**: `8143c0afeae57847`
 **Verification**: human_review
 
 **Signature**:
@@ -53,7 +53,7 @@ input: AGENTS.md documents the unified CLI and new env vars
 
 **Invariants**:
 - documented subcommands/flags match the shipped argparse
-- HEARTPHOENIX_FLEET_ROOT documented
+- HEARTH_PHOENIX_FLEET_ROOT documented
 
 **Side Effects**:
 - none
@@ -64,7 +64,7 @@ input: AGENTS.md documents the unified CLI and new env vars
   - expect: `{'subcommands_listed': ['fleet', 'bootstrap', 'mcp', 'herd'], 'matches_shipped': True}`
   - note: happy path
 - **missing-envvar-doc**
-  - given: `{'doc_section': 'AGENTS.md env vars', 'omits': 'HEARTPHOENIX_FLEET_ROOT'}`
+  - given: `{'doc_section': 'AGENTS.md env vars', 'omits': 'HEARTH_PHOENIX_FLEET_ROOT'}`
   - expect **error**: `{'type': 'doc-incomplete', 'reason': 'new env vars must be documented (spec 4.9, 6)'}`
   - note: error case
 
@@ -82,7 +82,7 @@ Interfaces you consume. Do not redesign them; do not implement them.
 
 **Signature**:
 ```
-output: main(argv) argparse root with --root default from HEARTPHOENIX_FLEET_ROOT; exit codes 0/1/2
+output: main(argv) argparse root with --root default from HEARTH_PHOENIX_FLEET_ROOT; exit codes 0/1/2
 input: fleet/bootstrap subcommand group registered under the root parser
 ```
 
@@ -107,7 +107,7 @@ input: hearthphoenix fleet launch --group --priority --respawn --health-json ...
 **Invariants**:
 - launch mutex: EEXIST with live bootstrap -> error; EEXIST with dead bootstrap -> reconcile/cleanup
 - service/run dirs created 0700
-- explicit --root wins over HEARTPHOENIX_FLEET_ROOT
+- explicit --root wins over HEARTH_PHOENIX_FLEET_ROOT
 
 **Notes**: Boundary fleet->cli. Frozen. CLI surface owns argparse; delegates to FleetManager (spec 4.6, 3.3).
 
@@ -171,7 +171,7 @@ input: hearthphoenix fleet watch [--interval N] constructs and run()s the loop i
 ## Semantic Conventions
 Authoritative interpretations for this project. Do not guess or substitute your own -- a component can be individually correct and still be mutually anti-symmetric with its neighbours if it invents a convention.
 
-- **env-prefix**: All environment variables use the HEARTPHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTPHOENIX_BOOTSTRAP_FIFO, HEARTPHOENIX_BOOTSTRAP_STATE, HEARTPHOENIX_FLEET_ROOT (CLI default root).
+- **env-prefix**: All environment variables use the HEARTH_PHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTH_PHOENIX_BOOTSTRAP_FIFO, HEARTH_PHOENIX_BOOTSTRAP_STATE, HEARTH_PHOENIX_FLEET_ROOT (CLI default root).
 - **timeouts**: All timeouts/intervals are float seconds. Intervals/deadlines are measured with time.monotonic(); on-disk timestamps are wall-clock epoch floats (time.time()).
 - **priority**: priority is int, default 0. Shutdown order is ascending (0 stops first); higher priority = more foundational = stops last. Start order (future) would be the reverse. Group is a label only -- it filters and reports; it never affects ordering this cycle (priority does).
 - **atomic-files**: state/meta/health JSON files are always written atomically (temp file + os.rename in the same directory). Reader robustness: every reader treats a missing or unparseable file -- or a missing directory, including the fleet root itself -- as 'absent' plus a logged warning, never an exception that propagates. A corrupt hand-edited meta.json must not crash the watch loop or a status call.

@@ -19,8 +19,8 @@ class CliTransport(Transport):
 
     def configure(self) -> dict[str, str]:
         return {
-            "HEARTPHOENIX_TRANSPORT": "cli",
-            "HEARTPHOENIX_CLI_HEALTH_CMD": " ".join(self.health_cmd),
+            "HEARTH_PHOENIX_TRANSPORT": "cli",
+            "HEARTH_PHOENIX_CLI_HEALTH_CMD": " ".join(self.health_cmd),
         }
 
     def on_supervisor_start(self) -> None:

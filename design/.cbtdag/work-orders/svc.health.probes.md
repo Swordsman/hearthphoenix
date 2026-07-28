@@ -7,14 +7,14 @@
 **Name**: Declarative + programmatic health probes
 **Wave**: 1 | **Size**: M
 
-Implement the probe set returning hearthphoenix.health.HealthResult: {type:'pid'} (healthy iff daemon_alive() procid-checked, the default), {type:'heartbeat-file', path, max_age} (healthy iff file mtime within max_age seconds), {type:'cmd', argv, timeout} (healthy iff command exits 0 within timeout; env includes HEARTPHOENIX_BOOTSTRAP_STATE; cwd = the service dir). meta.json/cmd argv is trusted input (0700 fleet root; probes run with the loop's privileges). Unknown probe types rejected. Unit tests: each probe type happy + unhealthy; cmd env injection + cwd = service dir; unknown type ValueError.
+Implement the probe set returning hearthphoenix.health.HealthResult: {type:'pid'} (healthy iff daemon_alive() procid-checked, the default), {type:'heartbeat-file', path, max_age} (healthy iff file mtime within max_age seconds), {type:'cmd', argv, timeout} (healthy iff command exits 0 within timeout; env includes HEARTH_PHOENIX_BOOTSTRAP_STATE; cwd = the service dir). meta.json/cmd argv is trusted input (0700 fleet root; probes run with the loop's privileges). Unknown probe types rejected. Unit tests: each probe type happy + unhealthy; cmd env injection + cwd = service dir; unknown type ValueError.
 
 **Scope note**: three probe types + cwd + tests
 
 ## Acceptance Criteria
 - pid/heartbeat-file/cmd probes return correct HealthResult
 - 'healthy' = probe definition only (exit 0 / fresh mtime / procid-alive)
-- cmd probe receives HEARTPHOENIX_BOOTSTRAP_STATE and runs with cwd = service dir (direct test)
+- cmd probe receives HEARTH_PHOENIX_BOOTSTRAP_STATE and runs with cwd = service dir (direct test)
 - unknown probe type rejected
 
 ## Mode
@@ -39,7 +39,7 @@ These are what your work must satisfy. Downstream tasks are being built in paral
 **Type**: interface
 **Scope**: internal | **Maturity**: provisional
 **Consumer**: `svc.health.core`
-**Contract hash**: `3e4f3aa1e56873ee`
+**Contract hash**: `83c035fd67735216`
 **Verification**: type_check
 
 **Signature**:
@@ -50,7 +50,7 @@ input: core loop invokes the selected probe each tick
 
 **Invariants**:
 - 'healthy' = probe definition only (exit 0 / fresh mtime / procid-alive)
-- cmd probes receive HEARTPHOENIX_BOOTSTRAP_STATE in env
+- cmd probes receive HEARTH_PHOENIX_BOOTSTRAP_STATE in env
 
 **Side Effects**:
 - cmd probe spawns subprocess
@@ -68,7 +68,7 @@ _This task has no upstream dependencies._
 ## Semantic Conventions
 Authoritative interpretations for this project. Do not guess or substitute your own -- a component can be individually correct and still be mutually anti-symmetric with its neighbours if it invents a convention.
 
-- **env-prefix**: All environment variables use the HEARTPHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTPHOENIX_BOOTSTRAP_FIFO, HEARTPHOENIX_BOOTSTRAP_STATE, HEARTPHOENIX_FLEET_ROOT (CLI default root).
+- **env-prefix**: All environment variables use the HEARTH_PHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTH_PHOENIX_BOOTSTRAP_FIFO, HEARTH_PHOENIX_BOOTSTRAP_STATE, HEARTH_PHOENIX_FLEET_ROOT (CLI default root).
 - **timeouts**: All timeouts/intervals are float seconds. Intervals/deadlines are measured with time.monotonic(); on-disk timestamps are wall-clock epoch floats (time.time()).
 - **generation**: generation is int, +1 per daemon spawn, and a property of the SERVICE, not the bootstrap process: a (re)starting bootstrap reads any prior state.json and continues monotonically (first-ever spawn = 1); it never resets or goes backward for a service (a reset-to-1 after bootstrap resurrection would break every CAS guard and the proxy supersession rule). CAS guards compare equality. Invariant: restarts == generation - 1.
 - **status-model**: Service status: running = bootstrap alive AND daemon alive AND not degraded; error = bootstrap alive AND daemon held-dead (unhandled crash) ONLY; degraded = health loop gave up (crash-loop); stopped = intentionally down -- state 'stopped' (bootstrap alive or not) OR no live bootstrap. An intentional stop or a mid-update() window is 'stopped', never 'error'. daemon_alive is always procid-checked (PID reuse never counts as alive).

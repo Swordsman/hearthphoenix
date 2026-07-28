@@ -31,7 +31,7 @@ def _write_file_worker(path: Path, version_file: Path, heartbeat: Path, version:
 
         signal.signal(signal.SIGTERM, _on_term)
 
-        hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
+        hb_path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
         version_path = {str(version_file)!r}
         version = {version!r}
 
@@ -139,7 +139,7 @@ def test_real_worker_graceful_shutdown(tmp_path: Path) -> None:
         import sys
         import time
 
-        hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
+        hb_path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
         cleanup_path = {str(cleanup_file)!r}
 
         def handler(signum, frame):
@@ -190,7 +190,7 @@ def test_real_worker_forced_kill(tmp_path: Path) -> None:
         import signal
         import time
 
-        hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", "")
+        hb_path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH", "")
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
         while True:

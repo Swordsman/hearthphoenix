@@ -339,7 +339,7 @@ Abstract base class for pluggable parent↔child communication channels.
 
 Returns environment variables the worker subprocess needs to connect back to this transport.
 
-Example for `RestTransport`: `{"HEARTPHOENIX_TRANSPORT": "rest", "HEARTPHOENIX_REST_PORT": "9876"}`.
+Example for `RestTransport`: `{"HEARTH_PHOENIX_TRANSPORT": "rest", "HEARTH_PHOENIX_REST_PORT": "9876"}`.
 
 These are merged into the worker's subprocess environment by `WorkerLifecycle.spawn()`.
 
@@ -379,7 +379,7 @@ RestTransport(port: int = 9876)
 
 - **Mechanism:** HTTP localhost. The supervisor makes `GET /health` requests.
 - **Use case:** Easy debugging (you can `curl` the health endpoint), language-agnostic (any process that speaks HTTP can be supervised).
-- **Env vars sent to worker:** `HEARTPHOENIX_TRANSPORT=rest`, `HEARTPHOENIX_REST_PORT=<port>`.
+- **Env vars sent to worker:** `HEARTH_PHOENIX_TRANSPORT=rest`, `HEARTH_PHOENIX_REST_PORT=<port>`.
 - **Gotcha:** The port must be available. If port is in use, `on_supervisor_start()` will raise.
 
 #### `SocketTransport`
@@ -392,7 +392,7 @@ SocketTransport(socket_path: str | None = None, port: int | None = None)
 
 - **Mechanism:** Unix domain socket (Linux/macOS) or TCP socket (Windows fallback). JSON lines protocol.
 - **Use case:** Fast local-only communication. No HTTP overhead. No port conflicts.
-- **Env vars sent to worker:** `HEARTPHOENIX_TRANSPORT=socket`, `HEARTPHOENIX_SOCKET_PATH=<path>` (or `HEARTPHOENIX_SOCKET_PORT=<port>` on Windows).
+- **Env vars sent to worker:** `HEARTH_PHOENIX_TRANSPORT=socket`, `HEARTH_PHOENIX_SOCKET_PATH=<path>` (or `HEARTH_PHOENIX_SOCKET_PORT=<port>` on Windows).
 - **Gotcha:** On Unix, the socket file must be on a filesystem that supports Unix domain sockets (not NFS). If `socket_path` is `None`, a temp path is generated.
 
 #### `FileTransport`
@@ -405,7 +405,7 @@ FileTransport(heartbeat_path: str | None = None)
 
 - **Mechanism:** The worker writes a heartbeat JSON file; the supervisor reads it.
 - **Use case:** No ports, simple polling. Works in container environments where sockets/ports are restricted.
-- **Env vars sent to worker:** `HEARTPHOENIX_TRANSPORT=file`, `HEARTPHOENIX_FILE_PATH=<path>`.
+- **Env vars sent to worker:** `HEARTH_PHOENIX_TRANSPORT=file`, `HEARTH_PHOENIX_FILE_PATH=<path>`.
 - **Gotcha:** Polling-based, so health detection has inherent latency. The supervisor reads the file on each `health_check()` call. If the worker crashes between writes, the supervisor sees a stale heartbeat until the next poll.
 - **Gotcha:** If `heartbeat_path` is `None`, a temp path is generated. Clean up temp files on shutdown.
 
@@ -419,7 +419,7 @@ PipeTransport()
 
 - **Mechanism:** The supervisor writes JSON lines to the worker's stdin and reads responses from stdout.
 - **Use case:** No filesystem, no ports. Direct parent↔child pipe. Fast and simple.
-- **Env vars sent to worker:** `HEARTPHOENIX_TRANSPORT=pipe`.
+- **Env vars sent to worker:** `HEARTH_PHOENIX_TRANSPORT=pipe`.
 - **Gotcha:** Since the transport uses the subprocess pipes, the worker must NOT write arbitrary data to stdout — only JSON lines formatted for the transport. Use stderr for logging.
 - **Gotcha:** The supervisor and worker must agree on the JSON line protocol. The `WorkerApp` SDK handles this automatically.
 
@@ -433,7 +433,7 @@ CliTransport(health_cmd: list[str] | None = None)
 
 - **Mechanism:** The supervisor runs `health_cmd` as a subprocess. Exit code 0 means healthy; non-zero means unhealthy.
 - **Use case:** One-shot or polling workers that don't maintain persistent connections. Language-agnostic.
-- **Env vars sent to worker:** `HEARTPHOENIX_TRANSPORT=cli`, `HEARTPHOENIX_CLI_CMD=<cmd>`.
+- **Env vars sent to worker:** `HEARTH_PHOENIX_TRANSPORT=cli`, `HEARTH_PHOENIX_CLI_CMD=<cmd>`.
 - **Gotcha:** Each health check spawns a new subprocess, so it's slow for frequent polling. Best for workers where health is expensive or performed infrequently.
 - **Gotcha:** If `health_cmd` is `None`, a default is used. The default behavior depends on the implementation.
 
@@ -538,7 +538,7 @@ class MyComponent(Contract):
 ```
 
 - Pre/post/invariant violations raise `ContractViolationError` at runtime (fail-fast).
-- Contract enforcement can be disabled globally with `HEARTPHOENIX_CONTRACTS=0`.
+- Contract enforcement can be disabled globally with `HEARTH_PHOENIX_CONTRACTS=0`.
 
 #### `WorkerContract`
 
@@ -674,7 +674,7 @@ Detection rules:
 - `HEALTH_CHECK`: Script defines `health()`, `health_check()`, `status()`, or a `/health` route.
 - `STATE_SERIALIZATION`: Script defines `serialize_state`/`deserialize_state` or `checkpoint`/`restore`.
 - `WORKER_APP`: Script subclasses `WorkerApp` from `hearthphoenix.worker`.
-- `KNOWN_TRANSPORT`: Script references `HEARTPHOENIX_TRANSPORT` or imports from `hearthphoenix.transports`.
+- `KNOWN_TRANSPORT`: Script references `HEARTH_PHOENIX_TRANSPORT` or imports from `hearthphoenix.transports`.
 - `CONTRACT_DECLARED`: Script declares a `WorkerContract` subclass with `@contract`-decorated operations.
 
 #### `CapabilityReport`
@@ -821,7 +821,7 @@ Registers a shutdown handler. Called when the worker receives `SIGTERM`. Use for
 #### `app.start()`
 
 Bootstraps the worker:
-1. Reads transport configuration from environment variables (`HEARTPHOENIX_TRANSPORT`, etc.).
+1. Reads transport configuration from environment variables (`HEARTH_PHOENIX_TRANSPORT`, etc.).
 2. Installs the matching transport client.
 3. Installs signal handlers (SIGTERM → graceful shutdown, SIGINT → graceful shutdown).
 4. Starts the health endpoint.
@@ -1235,9 +1235,9 @@ This ensures backpressure propagates to callers rather than silently queuing ind
 
 | Variable | Values | Default | Effect |
 |----------|--------|---------|--------|
-| `HEARTPHOENIX_CONTRACTS` | `1` or `0` | `1` | Enable/disable runtime contract checking globally. Set to `0` to skip all `@precondition`/`@postcondition`/`@invariant` checks and `WorkerContract` verification. |
-| `HEARTPHOENIX_LOG_FORMAT` | `text` or `json` | `text` | Log output format. `json` emits structured JSON logs for ingestion by log aggregators. |
-| `HEARTPHOENIX_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` | Logging verbosity. `DEBUG` includes transport-level details and health check latency. |
+| `HEARTH_PHOENIX_CONTRACTS` | `1` or `0` | `1` | Enable/disable runtime contract checking globally. Set to `0` to skip all `@precondition`/`@postcondition`/`@invariant` checks and `WorkerContract` verification. |
+| `HEARTH_PHOENIX_LOG_FORMAT` | `text` or `json` | `text` | Log output format. `json` emits structured JSON logs for ingestion by log aggregators. |
+| `HEARTH_PHOENIX_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` | Logging verbosity. `DEBUG` includes transport-level details and health check latency. |
 
 ### Transport Configuration (injected into worker)
 
@@ -1245,12 +1245,12 @@ These are set by each transport's `configure()` method and injected into the wor
 
 | Variable | Transport | Purpose |
 |----------|-----------|---------|
-| `HEARTPHOENIX_TRANSPORT` | All | Transport type identifier: `"rest"`, `"socket"`, `"file"`, `"pipe"`, or `"cli"` |
-| `HEARTPHOENIX_REST_PORT` | RestTransport | HTTP port for health endpoint |
-| `HEARTPHOENIX_SOCKET_PATH` | SocketTransport | Path to Unix domain socket |
-| `HEARTPHOENIX_SOCKET_PORT` | SocketTransport (Windows) | TCP port for socket transport |
-| `HEARTPHOENIX_FILE_PATH` | FileTransport | Path to shared heartbeat file |
-| `HEARTPHOENIX_CLI_CMD` | CliTransport | Health check command to execute |
+| `HEARTH_PHOENIX_TRANSPORT` | All | Transport type identifier: `"rest"`, `"socket"`, `"file"`, `"pipe"`, or `"cli"` |
+| `HEARTH_PHOENIX_REST_PORT` | RestTransport | HTTP port for health endpoint |
+| `HEARTH_PHOENIX_SOCKET_PATH` | SocketTransport | Path to Unix domain socket |
+| `HEARTH_PHOENIX_SOCKET_PORT` | SocketTransport (Windows) | TCP port for socket transport |
+| `HEARTH_PHOENIX_FILE_PATH` | FileTransport | Path to shared heartbeat file |
+| `HEARTH_PHOENIX_CLI_CMD` | CliTransport | Health check command to execute |
 
 ### Configuring Logging
 
@@ -1266,8 +1266,8 @@ configure_logging(json_format=True, level="DEBUG")
 
 Or use environment variables before importing:
 ```bash
-export HEARTPHOENIX_LOG_FORMAT=json
-export HEARTPHOENIX_LOG_LEVEL=DEBUG
+export HEARTH_PHOENIX_LOG_FORMAT=json
+export HEARTH_PHOENIX_LOG_LEVEL=DEBUG
 ```
 
 ---

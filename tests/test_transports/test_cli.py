@@ -11,15 +11,15 @@ from hearthphoenix.transports import CliTransport
 def test_configure():
     t = CliTransport(health_cmd=["echo", "ok"])
     cfg = t.configure()
-    assert cfg["HEARTPHOENIX_TRANSPORT"] == "cli"
-    assert cfg["HEARTPHOENIX_CLI_HEALTH_CMD"] == "echo ok"
+    assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "cli"
+    assert cfg["HEARTH_PHOENIX_CLI_HEALTH_CMD"] == "echo ok"
 
 
 def test_configure_no_cmd():
     t = CliTransport()
     cfg = t.configure()
-    assert cfg["HEARTPHOENIX_TRANSPORT"] == "cli"
-    assert cfg["HEARTPHOENIX_CLI_HEALTH_CMD"] == ""
+    assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "cli"
+    assert cfg["HEARTH_PHOENIX_CLI_HEALTH_CMD"] == ""
 
 
 def test_health_check_success():

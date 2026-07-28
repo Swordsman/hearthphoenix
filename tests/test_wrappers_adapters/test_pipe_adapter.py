@@ -16,7 +16,7 @@ class TestPipeAdapter:
     def test_configure(self):
         adapter = PipeAdapter("test")
         cfg = adapter.configure()
-        assert cfg["HEARTPHOENIX_TRANSPORT"] == "pipe_adapter"
+        assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "pipe_adapter"
 
     def test_direction(self):
         a = PipeAdapter("a", direction=InterfaceDirection.BACKEND)

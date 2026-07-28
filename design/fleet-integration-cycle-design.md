@@ -166,7 +166,7 @@ daemon via inherited append-mode fd.
   Existing readers (`fleet.status`, `BootstrapHandle`) are updated in the same change; the schema
   change is internal to this repo (no external consumers yet), so no back-compat shim.
 - **Env injection (self-restart enablement):** the daemon is spawned with
-  `HEARTPHOENIX_BOOTSTRAP_FIFO` and `HEARTPHOENIX_BOOTSTRAP_STATE` set to the bootstrap's FIFO and
+  `HEARTH_PHOENIX_BOOTSTRAP_FIFO` and `HEARTH_PHOENIX_BOOTSTRAP_STATE` set to the bootstrap's FIFO and
   state-file paths. A daemon requests its own restart by writing
   `{"cmd": "restart", "expect_generation": <its own generation>}` to the FIFO. Its generation is
   readable from the state file. This is the piscesdb-shaped canonical use case.
@@ -227,7 +227,7 @@ daemon via inherited append-mode fd.
   type Supervisor never handles. It additionally captures **how the existing lifecycle/config
   sets worker env** (transport env vars et al.).
 - **Env propagation rule (normative):** the daemon's environment is fixed at bootstrap launch —
-  the env `BootstrapHandle.launch()` was called with, plus the injected `HEARTPHOENIX_BOOTSTRAP_*`
+  the env `BootstrapHandle.launch()` was called with, plus the injected `HEARTH_PHOENIX_BOOTSTRAP_*`
   vars. FIFO respawns reuse it. A worker env change therefore requires cycling the bootstrap
   itself; `BootstrapLifecycle` detects that the desired config env differs from the bootstrap's
   recorded launch env and does stop + relaunch instead of FIFO spawn (rare path; the launch env
@@ -283,7 +283,7 @@ daemon via inherited append-mode fd.
   - `{"type": "heartbeat-file", "path": str, "max_age": float}` — healthy iff file mtime is
     within `max_age` seconds.
   - `{"type": "cmd", "argv": [str, ...], "timeout": float}` — healthy iff the command exits 0
-    within timeout. Probe commands also receive `HEARTPHOENIX_BOOTSTRAP_STATE` in env and run
+    within timeout. Probe commands also receive `HEARTH_PHOENIX_BOOTSTRAP_STATE` in env and run
     with cwd = the service dir.
   - Trust boundary: `meta.json` (including `cmd` probe argv) is trusted input — it lives inside
     the `0700` fleet root and probes run with the watch loop's privileges. Nothing outside the
@@ -338,7 +338,7 @@ daemon via inherited append-mode fd.
   - `hearthphoenix herd --root DIR` → `McpWorkerServer(FleetManager(root)).serve()` on stdio —
     the herd manager becomes launchable as a real MCP server.
 - Exit codes: 0 success, 1 operational failure, 2 usage error (argparse default).
-- `--root` defaults to `$HEARTPHOENIX_FLEET_ROOT` when set; explicit flag wins; neither present →
+- `--root` defaults to `$HEARTH_PHOENIX_FLEET_ROOT` when set; explicit flag wins; neither present →
   usage error for fleet/herd subcommands.
 - `pyproject.toml` project version gets a **minor** bump alongside the new entry point.
 - **Deployment note:** `fleet watch` and `herd` are themselves long-running processes; the
@@ -362,7 +362,7 @@ daemon via inherited append-mode fd.
   - Enforcement: inbound contracts run before transforms, outbound after transforms, inside
     `translate()`. Violations raise the existing contract-violation error type with adapter name,
     direction, predicate name, and the offending message summary.
-  - Honors `HEARTPHOENIX_CONTRACTS=off` (global kill switch, consistent with existing DbC).
+  - Honors `HEARTH_PHOENIX_CONTRACTS=off` (global kill switch, consistent with existing DbC).
 - The `lift-http-path-to-action` / `coerce-types` stdlib entries stay **deferred** until a real
   protocol pair needs them (per handoff author's own guidance); stage 4 (suggestion engine)
   remains out of scope.
@@ -370,7 +370,7 @@ daemon via inherited append-mode fd.
 ### 4.8 Self-restart e2e (piscesdb-shaped canonical consumer)
 
 - Example under `examples/`: a daemon that, on a trigger, reads
-  `HEARTPHOENIX_BOOTSTRAP_FIFO`/generation and requests its own restart with the CAS guard.
+  `HEARTH_PHOENIX_BOOTSTRAP_FIFO`/generation and requests its own restart with the CAS guard.
   The trigger is a **marker file appearing** — it cannot be stdin, because the bootstrap spawns
   daemons with `stdin=DEVNULL`.
 - Startup race guard: the daemon verifies `state.daemon.pid == os.getpid()` (brief retry loop)
@@ -428,7 +428,7 @@ Required coverage (beyond per-module unit tests):
 9. **CLI smoke** — `hearthphoenix fleet launch/status/watch`, `herd` handshake over stdio
    (subprocess-driven, integration). Includes asserting the generated MCP tool schemas for
    new/changed FleetManager signatures (list/dict params, filter methods).
-10. **I/O contracts** — inbound/outbound violation raises with context; `HEARTPHOENIX_CONTRACTS=off`
+10. **I/O contracts** — inbound/outbound violation raises with context; `HEARTH_PHOENIX_CONTRACTS=off`
     disables; sexpr-transform interplay (contracts gate transform output) when pisces present.
 11. **Self-restart e2e** (§4.8).
 12. **Owner lock** — second Supervisor attaching to an owned run_dir fails; stale lock (dead
@@ -449,9 +449,9 @@ Full suite (`python -m pytest tests/`) must be green at cycle end, including int
 
 ## 6. Semantic conventions (authoritative; all work orders reference this section)
 
-- **Env-var prefix is `HEARTPHOENIX_`** — no TH; matches the existing quirk
-  (`HEARTPHOENIX_CONTRACTS` etc.). New: `HEARTPHOENIX_BOOTSTRAP_FIFO`,
-  `HEARTPHOENIX_BOOTSTRAP_STATE`, `HEARTPHOENIX_FLEET_ROOT` (CLI default root).
+- **Env-var prefix is `HEARTH_PHOENIX_`** — no TH; matches the existing quirk
+  (`HEARTH_PHOENIX_CONTRACTS` etc.). New: `HEARTH_PHOENIX_BOOTSTRAP_FIFO`,
+  `HEARTH_PHOENIX_BOOTSTRAP_STATE`, `HEARTH_PHOENIX_FLEET_ROOT` (CLI default root).
 - **Ownership**: `owner.lock` in a run_dir names the sole policy authority by procid; staleness is
   defined as "procid no longer alive", checked at claim time (reconcile-on-connect).
 - **Directory permissions**: run/service dirs `0700`.

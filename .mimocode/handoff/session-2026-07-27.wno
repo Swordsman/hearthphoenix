@@ -356,3 +356,30 @@
   (add (claim c79 (explains broken-submodule-foreach drifted-pointers)
        :conf 0.8 :by assistant :src t40))
   (add (edge (supports c14 c79))))
+
+; ── Δ15  env-var prefix rename (pre-dispatch, user-initiated) ──────────────
+(delta :turn 42
+  (term token-boundary :gloss "separator in an identifier that gives the tokenizer a clean split point")
+  (add (claim c80 (typoed env-prefix heartphoenix-to-heartphoenix-no-th)
+       :by user :src t41))
+  (add (claim c81 (fragments run-together-caps-identifier unpredictably)
+       :by user :src t42))
+  (add (edge (motivates c81 c80))) ; missing token boundary is how the h vanished
+  (add (claim c82 (recurs tokenizer-identifier-corruption) :by user :src t42))
+  (add (edge (supports c82 c81)))
+  (add (decision d12 (rename env-prefix to-hearth-underscore-phoenix)
+       :status frozen :by user :src t42))
+  (add (edge (motivates c81 d12)))
+  (add (constraint k10 (requires compound-identifier explicit-separator)
+       :strength hard :by user :src t42))
+  (add (edge (motivates c82 k10)))
+  (add (action a21 (rename 473-occurrences-47-files) :status done :by assistant :src t42))
+  (add (action a22 (regenerate work-orders-after-rename) :status done :by assistant :src t42))
+  (add (edge (depends a22 a21)))
+  (add (claim c83 (zero-remaining old-env-prefix-form) :by assistant :src t42))
+  (add (claim c84 (no-external-dependents old-env-prefix) :by assistant :src t42))
+  (add (edge (supports c84 d12)))
+  ; timing rationale: this cycle would have added 3 more of the typoed vars
+  (add (claim c85 (would-have-added this-cycle three-more-typoed-vars)
+       :by assistant :src t41))
+  (add (edge (motivates c85 d12))))

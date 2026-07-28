@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from hearthphoenix.worker import WorkerApp
 
 app = WorkerApp()
-port = int(os.environ.get("HEARTPHOENIX_REST_PORT", "9876"))
+port = int(os.environ.get("HEARTH_PHOENIX_REST_PORT", "9876"))
 
 logging.basicConfig(level=logging.INFO)
 

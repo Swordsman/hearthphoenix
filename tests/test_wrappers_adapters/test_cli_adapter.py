@@ -14,7 +14,7 @@ class TestCliAdapter:
     def test_configure(self):
         adapter = CliAdapter("test", cmd=[sys.executable, "-c", "pass"])
         cfg = adapter.configure()
-        assert cfg["HEARTPHOENIX_TRANSPORT"] == "cli_adapter"
+        assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "cli_adapter"
 
     def test_direction(self):
         a = CliAdapter("a", direction=InterfaceDirection.BACKEND)

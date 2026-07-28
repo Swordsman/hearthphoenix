@@ -496,7 +496,7 @@ wrapper, report = Supervisor.wrap_daemon(
 ### 5.4 Environment Variables
 
 No existing environment variables are renamed or removed. New variables are
-namespaced under `HEARTPHOENIX_WRAPPER_*` to avoid collisions.
+namespaced under `HEARTH_PHOENIX_WRAPPER_*` to avoid collisions.
 
 ---
 

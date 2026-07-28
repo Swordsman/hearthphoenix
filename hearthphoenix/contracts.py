@@ -59,9 +59,9 @@ class Operation(Enum):
 def _contracts_enabled() -> bool:
     """Check if runtime contract enforcement is enabled.
 
-    Set HEARTPHOENIX_CONTRACTS=off or 0 to disable for production performance.
+    Set HEARTH_PHOENIX_CONTRACTS=off or 0 to disable for production performance.
     """
-    val = os.environ.get("HEARTPHOENIX_CONTRACTS", "on").lower()
+    val = os.environ.get("HEARTH_PHOENIX_CONTRACTS", "on").lower()
     return val not in ("off", "0", "false", "no")
 
 

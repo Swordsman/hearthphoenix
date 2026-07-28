@@ -30,7 +30,7 @@ def _make_worker(path: Path, heartbeat: Path, version: str) -> None:
 
         def _run():
             signal.signal(signal.SIGTERM, _on_term)
-            hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
+            hb_path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
             while True:
                 try:
                     with open(hb_path, "w") as f:

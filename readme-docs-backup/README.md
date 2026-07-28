@@ -398,9 +398,9 @@ HearthPhoenix respects the following environment variables:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `HEARTPHOENIX_CONTRACTS` | Enable/disable runtime contract checking (`1` or `0`) | `1` |
-| `HEARTPHOENIX_LOG_FORMAT` | Log format: `text` or `json` | `text` |
-| `HEARTPHOENIX_LOG_LEVEL` | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` |
+| `HEARTH_PHOENIX_CONTRACTS` | Enable/disable runtime contract checking (`1` or `0`) | `1` |
+| `HEARTH_PHOENIX_LOG_FORMAT` | Log format: `text` or `json` | `text` |
+| `HEARTH_PHOENIX_LOG_LEVEL` | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` |
 
 Transport-specific variables are injected into the worker environment by each transport's `configure()` method.
 
@@ -424,7 +424,7 @@ HearthPhoenix can introspect a worker script to determine how safely it can be h
 - `HEALTH_CHECK` — script defines `health()`, `health_check()`, `status()`, or a `/health` route
 - `STATE_SERIALIZATION` — script defines `serialize_state` / `deserialize_state` or `checkpoint` / `restore`
 - `WORKER_APP` — script subclasses `WorkerApp` from `hearthphoenix.worker`
-- `KNOWN_TRANSPORT` — script references `HEARTPHOENIX_TRANSPORT` or imports from `hearthphoenix.transports`
+- `KNOWN_TRANSPORT` — script references `HEARTH_PHOENIX_TRANSPORT` or imports from `hearthphoenix.transports`
 
 ### Auto-Configuration with `Supervisor.wrap()`
 
@@ -481,7 +481,7 @@ Or use the WorkerApp SDK which installs a graceful shutdown handler automaticall
 ### Transport misconfiguration
 
 - Check `supervisor.status()["transport_connected"]` — if `False`, the worker may not be using the expected transport.
-- Verify environment variables: `HEARTPHOENIX_TRANSPORT` must match the transport class used by the supervisor.
+- Verify environment variables: `HEARTH_PHOENIX_TRANSPORT` must match the transport class used by the supervisor.
 - For `SocketTransport` on Windows, ensure the port is available and not blocked by a firewall.
 
 ## Testing

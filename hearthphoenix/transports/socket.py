@@ -34,13 +34,13 @@ class SocketTransport(Transport):
 
     def configure(self) -> dict[str, str]:
         cfg: dict[str, str] = {
-            "HEARTPHOENIX_TRANSPORT": "socket",
+            "HEARTH_PHOENIX_TRANSPORT": "socket",
         }
         if self._use_unix:
-            cfg["HEARTPHOENIX_SOCKET_PATH"] = self.socket_path
+            cfg["HEARTH_PHOENIX_SOCKET_PATH"] = self.socket_path
         else:
             # If port is 0, worker will need to coordinate; use a fixed fallback
-            cfg["HEARTPHOENIX_SOCKET_PORT"] = str(self.port or 9877)
+            cfg["HEARTH_PHOENIX_SOCKET_PORT"] = str(self.port or 9877)
         return cfg
 
     def on_supervisor_start(self) -> None:

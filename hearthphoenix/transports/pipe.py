@@ -58,7 +58,7 @@ class PipeTransport(Transport):
 
     def configure(self) -> dict[str, str]:
         return {
-            "HEARTPHOENIX_TRANSPORT": "pipe",
+            "HEARTH_PHOENIX_TRANSPORT": "pipe",
         }
 
     def on_supervisor_start(self) -> None:

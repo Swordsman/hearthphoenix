@@ -7,7 +7,7 @@
 **Name**: Hold/auto respawn + FIFO command x state matrix + env fixity
 **Wave**: 3 | **on the critical path** | **Size**: L
 
-Add --respawn {auto,hold} CLI flag + constructor param (default auto). In hold mode, on daemon death record status held-dead + held_exit and wait for FIFO commands (decide nothing); auto mode keeps today's behavior (group-kill then respawn). Implement the normative FIFO command x state matrix: restart -- running -> cycle (group-kill then spawn), held-dead/stopped -> spawn; stop -- running -> group-kill and record stopped, otherwise no-op; spawn -- running -> warn-and-no-op (idempotent start), held-dead/stopped -> spawn. All three honor expect_generation (mismatch -> logged no-op). spawn/restart with no argv reuse the stored daemon argv; a custom-argv spawn must fit the PIPE_BUF line limit. Discard oversized/malformed FIFO lines (< 4096 PIPE_BUF) with a log. Env fixity: the daemon env is fixed at bootstrap launch (the launch env plus injected HEARTPHOENIX_BOOTSTRAP_FIFO + HEARTPHOENIX_BOOTSTRAP_STATE, spawned with stdin=DEVNULL); FIFO respawns reuse it unchanged. Unit + integration tests: full command x state matrix; hold-mode records held-dead and does not respawn; CAS restart (stale no-ops, current restarts); malformed/oversized-line discard; stored-argv reuse; custom-argv PIPE_BUF bound; env vars present and fixed across respawns.
+Add --respawn {auto,hold} CLI flag + constructor param (default auto). In hold mode, on daemon death record status held-dead + held_exit and wait for FIFO commands (decide nothing); auto mode keeps today's behavior (group-kill then respawn). Implement the normative FIFO command x state matrix: restart -- running -> cycle (group-kill then spawn), held-dead/stopped -> spawn; stop -- running -> group-kill and record stopped, otherwise no-op; spawn -- running -> warn-and-no-op (idempotent start), held-dead/stopped -> spawn. All three honor expect_generation (mismatch -> logged no-op). spawn/restart with no argv reuse the stored daemon argv; a custom-argv spawn must fit the PIPE_BUF line limit. Discard oversized/malformed FIFO lines (< 4096 PIPE_BUF) with a log. Env fixity: the daemon env is fixed at bootstrap launch (the launch env plus injected HEARTH_PHOENIX_BOOTSTRAP_FIFO + HEARTH_PHOENIX_BOOTSTRAP_STATE, spawned with stdin=DEVNULL); FIFO respawns reuse it unchanged. Unit + integration tests: full command x state matrix; hold-mode records held-dead and does not respawn; CAS restart (stale no-ops, current restarts); malformed/oversized-line discard; stored-argv reuse; custom-argv PIPE_BUF bound; env vars present and fixed across respawns.
 
 **Scope note**: respawn modes + command-x-state matrix + CAS + env fixity + argv + malformed handling + tests
 
@@ -18,7 +18,7 @@ Add --respawn {auto,hold} CLI flag + constructor param (default auto). In hold m
 - expect_generation CAS: stale no-ops (INFO), current acts (spec 5.4)
 - oversized/malformed FIFO lines discarded with a log
 - spawn/restart reuse stored argv; custom-argv spawn must fit PIPE_BUF
-- daemon env fixed at launch (launch env + injected HEARTPHOENIX_BOOTSTRAP_FIFO/_STATE, stdin=DEVNULL) and reused unchanged across FIFO respawns
+- daemon env fixed at launch (launch env + injected HEARTH_PHOENIX_BOOTSTRAP_FIFO/_STATE, stdin=DEVNULL) and reused unchanged across FIFO respawns
 
 ## Mode
 `validated` -- contracts are statically validated, not stub-enforced. Nobody generates a stub for you: implement against the signatures below, and expect integration verification (not a stub harness) to catch a boundary mismatch. Honor the signatures exactly.
@@ -176,12 +176,12 @@ input: generation-supersession test drives an external fleet restart of a hold-m
 **Type**: behavioral
 **Scope**: boundary | **Maturity**: frozen
 **Consumer**: `valid.selfrestart.example`
-**Contract hash**: `46b7b1432bd6b664`
+**Contract hash**: `5a06f725eb910b7a`
 **Verification**: test_assertion
 
 **Signature**:
 ```
-output: daemon spawned with HEARTPHOENIX_BOOTSTRAP_FIFO + HEARTPHOENIX_BOOTSTRAP_STATE and stdin=DEVNULL; generation + daemon.pid readable from state; FIFO accepts {cmd:'restart', expect_generation:N}
+output: daemon spawned with HEARTH_PHOENIX_BOOTSTRAP_FIFO + HEARTH_PHOENIX_BOOTSTRAP_STATE and stdin=DEVNULL; generation + daemon.pid readable from state; FIFO accepts {cmd:'restart', expect_generation:N}
 input: example daemon, on a MARKER-FILE trigger, verifies state.daemon.pid == os.getpid() (brief retry) then reads its generation and writes a CAS-guarded restart to the FIFO
 ```
 
@@ -196,7 +196,7 @@ input: example daemon, on a MARKER-FILE trigger, verifies state.daemon.pid == os
 
 **Fixtures**:
 - **self-restart-cycles**
-  - given: `{'env': {'HEARTPHOENIX_BOOTSTRAP_FIFO': '/run/svc/cmd', 'HEARTPHOENIX_BOOTSTRAP_STATE': '/run/svc/state.json'}, 'state_daemon_pid': 'os.getpid()', 'own_generation': 2, 'trigger': 'marker-file'}`
+  - given: `{'env': {'HEARTH_PHOENIX_BOOTSTRAP_FIFO': '/run/svc/cmd', 'HEARTH_PHOENIX_BOOTSTRAP_STATE': '/run/svc/state.json'}, 'state_daemon_pid': 'os.getpid()', 'own_generation': 2, 'trigger': 'marker-file'}`
   - expect: `{'command': {'cmd': 'restart', 'expect_generation': 2}, 'new_generation': 3, 'old_group_gone': True, 'restarts_incremented': True}`
   - note: happy path (spec 4.8): marker trigger, pid-verified generation
 - **startup-race-stale-state**
@@ -250,7 +250,7 @@ input: respawn/hold logic calls kill_group before any auto-respawn and on hold-m
 ## Semantic Conventions
 Authoritative interpretations for this project. Do not guess or substitute your own -- a component can be individually correct and still be mutually anti-symmetric with its neighbours if it invents a convention.
 
-- **env-prefix**: All environment variables use the HEARTPHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTPHOENIX_BOOTSTRAP_FIFO, HEARTPHOENIX_BOOTSTRAP_STATE, HEARTPHOENIX_FLEET_ROOT (CLI default root).
+- **env-prefix**: All environment variables use the HEARTH_PHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTH_PHOENIX_BOOTSTRAP_FIFO, HEARTH_PHOENIX_BOOTSTRAP_STATE, HEARTH_PHOENIX_FLEET_ROOT (CLI default root).
 - **ownership**: owner.lock in a run_dir names the sole policy authority by procid (pid+start_jiffies), written atomically; staleness is 'procid no longer alive', checked at claim time (reconcile-on-connect). Released on clean stop; a crash leaves it stale for reclaim.
 - **dir-perms**: run/service directories are created 0700; FIFO write access is daemon control, so directories must not be group/world writable.
 - **timeouts**: All timeouts/intervals are float seconds. Intervals/deadlines are measured with time.monotonic(); on-disk timestamps are wall-clock epoch floats (time.time()).

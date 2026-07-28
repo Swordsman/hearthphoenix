@@ -48,17 +48,17 @@ class WorkerApp:
         return fn
 
     def _discover_transport(self) -> Transport:
-        ttype = os.environ.get("HEARTPHOENIX_TRANSPORT", "rest")
+        ttype = os.environ.get("HEARTH_PHOENIX_TRANSPORT", "rest")
         if ttype == "rest":
             port = int(
-                os.environ.get("HEARTPHOENIX_REST_PORT", RestTransport.DEFAULT_PORT)
+                os.environ.get("HEARTH_PHOENIX_REST_PORT", RestTransport.DEFAULT_PORT)
             )
             return RestTransport(port=port)
         elif ttype == "socket":
-            path = os.environ.get("HEARTPHOENIX_SOCKET_PATH")
+            path = os.environ.get("HEARTH_PHOENIX_SOCKET_PATH")
             return SocketTransport(socket_path=path)
         elif ttype == "file":
-            path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH")
+            path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH")
             return FileTransport(heartbeat_path=path)
         elif ttype == "pipe":
             return PipeTransport()

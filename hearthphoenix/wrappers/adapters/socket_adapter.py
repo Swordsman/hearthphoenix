@@ -60,13 +60,13 @@ class SocketAdapter(InterfaceAdapter):
 
     def configure(self) -> dict[str, str]:
         cfg: dict[str, str] = {
-            "HEARTPHOENIX_TRANSPORT": "socket_adapter",
+            "HEARTH_PHOENIX_TRANSPORT": "socket_adapter",
         }
         if self._use_unix:
-            cfg["HEARTPHOENIX_SOCKET_PATH"] = self.socket_path
+            cfg["HEARTH_PHOENIX_SOCKET_PATH"] = self.socket_path
         else:
-            cfg["HEARTPHOENIX_SOCKET_PORT"] = str(self.port or 9877)
-            cfg["HEARTPHOENIX_SOCKET_HOST"] = self.host
+            cfg["HEARTH_PHOENIX_SOCKET_PORT"] = str(self.port or 9877)
+            cfg["HEARTH_PHOENIX_SOCKET_HOST"] = self.host
         return cfg
 
     def start(self) -> None:

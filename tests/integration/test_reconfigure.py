@@ -37,7 +37,7 @@ def test_reconfigure_transport(tmp_path: Path) -> None:
         import os
         import time
 
-        hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
+        hb_path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
         while True:
             try:
                 with open(hb_path, "w") as f:
@@ -68,7 +68,7 @@ def test_reconfigure_transport(tmp_path: Path) -> None:
         import os
         from http.server import BaseHTTPRequestHandler, HTTPServer
 
-        port = int(os.environ.get("HEARTPHOENIX_REST_PORT", "{port}"))
+        port = int(os.environ.get("HEARTH_PHOENIX_REST_PORT", "{port}"))
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -114,7 +114,7 @@ def test_reconfigure_health_check(tmp_path: Path) -> None:
         import os
         import time
 
-        hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
+        hb_path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH", {str(heartbeat)!r})
         while True:
             try:
                 with open(hb_path, "w") as f:

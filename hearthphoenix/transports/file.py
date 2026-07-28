@@ -27,8 +27,8 @@ class FileTransport(Transport):
 
     def configure(self) -> dict[str, str]:
         return {
-            "HEARTPHOENIX_TRANSPORT": "file",
-            "HEARTPHOENIX_HEARTBEAT_PATH": self.heartbeat_path,
+            "HEARTH_PHOENIX_TRANSPORT": "file",
+            "HEARTH_PHOENIX_HEARTBEAT_PATH": self.heartbeat_path,
         }
 
     def on_supervisor_start(self) -> None:

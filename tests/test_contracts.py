@@ -113,7 +113,7 @@ def test_invariant_rejects_classmethod():
 
 
 def test_contracts_disabled_via_env(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_CONTRACTS", "off")
+    monkeypatch.setenv("HEARTH_PHOENIX_CONTRACTS", "off")
 
     class Foo(Contract):
         @precondition(lambda self, x: x > 0)
@@ -125,7 +125,7 @@ def test_contracts_disabled_via_env(monkeypatch):
 
 
 def test_contracts_disabled_zero(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_CONTRACTS", "0")
+    monkeypatch.setenv("HEARTH_PHOENIX_CONTRACTS", "0")
 
     class Foo(Contract):
         @postcondition(lambda result, self, x: result > 0)
@@ -137,7 +137,7 @@ def test_contracts_disabled_zero(monkeypatch):
 
 
 def test_contracts_disabled_invariant(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_CONTRACTS", "off")
+    monkeypatch.setenv("HEARTH_PHOENIX_CONTRACTS", "off")
 
     class Foo(Contract):
         def __init__(self):

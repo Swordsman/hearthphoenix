@@ -31,7 +31,7 @@ def test_worker_logs_to_file(tmp_path: Path) -> None:
         import sys
         import time
 
-        hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", "")
+        hb_path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH", "")
         print("hello from worker stdout", flush=True)
         print("hello from worker stderr", file=sys.stderr, flush=True)
 
@@ -93,7 +93,7 @@ def test_worker_logs_inherit(tmp_path: Path) -> None:
         import sys
         import time
 
-        hb_path = os.environ.get("HEARTPHOENIX_HEARTBEAT_PATH", "")
+        hb_path = os.environ.get("HEARTH_PHOENIX_HEARTBEAT_PATH", "")
         marker = {str(marker_file)!r}
         print("INHERIT_TEST_OUTPUT", flush=True)
         with open(marker, "w") as f:

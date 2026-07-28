@@ -185,7 +185,7 @@ class SomeComponent(Contract):
 - `@precondition` — checked before the method runs. Receives the same args as the method.
 - `@postcondition` — checked after the method runs. First arg is the return value, then the method's args.
 - `@invariant` — checked before AND after the method. Receives `self` only.
-- All decorators respect `HEARTPHOENIX_CONTRACTS=off` for production performance.
+- All decorators respect `HEARTH_PHOENIX_CONTRACTS=off` for production performance.
 - Violations raise `ContractViolationError` (subclass of `AssertionError`).
 
 ### WorkerContract Pattern (Phase 2)
@@ -215,12 +215,12 @@ class MyWorker(WorkerContract):
 ### Environment Variables
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `HEARTPHOENIX_CONTRACTS` | Enable/disable runtime contract enforcement | `on` |
-| `HEARTPHOENIX_TRANSPORT` | Transport selection for worker auto-discovery | `rest` |
-| `HEARTPHOENIX_LOG_FORMAT` | `text` or `json` | `text` |
-| `HEARTPHOENIX_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` |
+| `HEARTH_PHOENIX_CONTRACTS` | Enable/disable runtime contract enforcement | `on` |
+| `HEARTH_PHOENIX_TRANSPORT` | Transport selection for worker auto-discovery | `rest` |
+| `HEARTH_PHOENIX_LOG_FORMAT` | `text` or `json` | `text` |
+| `HEARTH_PHOENIX_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` |
 
-Transport-specific variables (e.g., `HEARTPHOENIX_REST_PORT`, `HEARTPHOENIX_SOCKET_PATH`) are injected by each transport's `configure()` method.
+Transport-specific variables (e.g., `HEARTH_PHOENIX_REST_PORT`, `HEARTH_PHOENIX_SOCKET_PATH`) are injected by each transport's `configure()` method.
 
 ## Testing Instructions
 

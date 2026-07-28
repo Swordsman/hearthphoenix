@@ -25,8 +25,8 @@ def echo_daemon_socket():
     """Spawn a socket-based echo daemon and yield its path."""
     socket_path = os.path.join(tempfile.gettempdir(), f"hp_test_{uuid.uuid4().hex[:8]}.sock")
     env = os.environ.copy()
-    env["HEARTPHOENIX_SOCKET_PATH"] = socket_path
-    env["HEARTPHOENIX_DAEMON_MODE"] = "socket"
+    env["HEARTH_PHOENIX_SOCKET_PATH"] = socket_path
+    env["HEARTH_PHOENIX_DAEMON_MODE"] = "socket"
 
     daemon_script = os.path.join(os.path.dirname(__file__), "echo_daemon.py")
     proc = subprocess.Popen(

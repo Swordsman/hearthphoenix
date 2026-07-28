@@ -20,15 +20,15 @@ class TestSocketAdapter:
         path = os.path.join(tempfile.gettempdir(), f"test_{uuid.uuid4().hex[:8]}.sock")
         adapter = SocketAdapter("test", socket_path=path, direction=InterfaceDirection.BACKEND)
         cfg = adapter.configure()
-        assert cfg["HEARTPHOENIX_TRANSPORT"] == "socket_adapter"
-        assert cfg["HEARTPHOENIX_SOCKET_PATH"] == path
+        assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "socket_adapter"
+        assert cfg["HEARTH_PHOENIX_SOCKET_PATH"] == path
 
     def test_configure_tcp(self):
         adapter = SocketAdapter("test", port=12345, host="0.0.0.0", direction=InterfaceDirection.BACKEND)
         if not adapter._use_unix:
             cfg = adapter.configure()
-            assert cfg["HEARTPHOENIX_SOCKET_PORT"] == "12345"
-            assert cfg["HEARTPHOENIX_SOCKET_HOST"] == "0.0.0.0"
+            assert cfg["HEARTH_PHOENIX_SOCKET_PORT"] == "12345"
+            assert cfg["HEARTH_PHOENIX_SOCKET_HOST"] == "0.0.0.0"
 
     def test_direction(self):
         a = SocketAdapter("a", direction=InterfaceDirection.FRONTEND)

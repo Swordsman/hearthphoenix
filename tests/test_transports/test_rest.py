@@ -48,7 +48,7 @@ def rest_transport():
 
 def test_configure(rest_transport: RestTransport):
     cfg = rest_transport.configure()
-    assert cfg["HEARTPHOENIX_TRANSPORT"] == "rest"
+    assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "rest"
 
 
 def test_health_check(rest_transport: RestTransport):

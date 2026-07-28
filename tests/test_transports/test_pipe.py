@@ -35,7 +35,7 @@ for line in sys.stdin:
 def test_pipe_configure():
     t = PipeTransport()
     cfg = t.configure()
-    assert cfg["HEARTPHOENIX_TRANSPORT"] == "pipe"
+    assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "pipe"
 
 
 def test_pipe_health_check():

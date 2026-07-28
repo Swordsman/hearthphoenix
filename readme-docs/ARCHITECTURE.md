@@ -516,7 +516,7 @@ Supervisor.start()
 
   2. config = Transport.configure()
      - Returns env vars for the worker subprocess
-     - e.g., {"HEARTPHOENIX_TRANSPORT": "rest", "HEARTPHOENIX_REST_PORT": "9876"}
+     - e.g., {"HEARTH_PHOENIX_TRANSPORT": "rest", "HEARTH_PHOENIX_REST_PORT": "9876"}
 
   3. proc = WorkerLifecycle.spawn(worker_cmd, config)
      - Merges config into subprocess environment
@@ -646,19 +646,19 @@ Worker dies unexpectedly:
 
 | Variable | Values | Default | Effect |
 |----------|--------|---------|--------|
-| `HEARTPHOENIX_CONTRACTS` | `1` or `0` | `1` | Enable/disable runtime contract checking |
-| `HEARTPHOENIX_LOG_FORMAT` | `text` or `json` | `text` | Log output format |
-| `HEARTPHOENIX_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` | Logging verbosity |
+| `HEARTH_PHOENIX_CONTRACTS` | `1` or `0` | `1` | Enable/disable runtime contract checking |
+| `HEARTH_PHOENIX_LOG_FORMAT` | `text` or `json` | `text` | Log output format |
+| `HEARTH_PHOENIX_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` | Logging verbosity |
 
 ### Transport-Specific (injected into worker by Transport.configure())
 
 | Variable | Set By | Purpose |
 |----------|--------|---------|
-| `HEARTPHOENIX_TRANSPORT` | All transports | Identifies transport type to worker (e.g., `"rest"`) |
-| `HEARTPHOENIX_REST_PORT` | RestTransport | Port for HTTP health endpoint |
-| `HEARTPHOENIX_SOCKET_PATH` | SocketTransport | Path to Unix domain socket |
-| `HEARTPHOENIX_FILE_PATH` | FileTransport | Path to shared heartbeat file |
-| `HEARTPHOENIX_CLI_CMD` | CliTransport | Health check command to execute |
+| `HEARTH_PHOENIX_TRANSPORT` | All transports | Identifies transport type to worker (e.g., `"rest"`) |
+| `HEARTH_PHOENIX_REST_PORT` | RestTransport | Port for HTTP health endpoint |
+| `HEARTH_PHOENIX_SOCKET_PATH` | SocketTransport | Path to Unix domain socket |
+| `HEARTH_PHOENIX_FILE_PATH` | FileTransport | Path to shared heartbeat file |
+| `HEARTH_PHOENIX_CLI_CMD` | CliTransport | Health check command to execute |
 
 ---
 

@@ -30,7 +30,7 @@
       "purpose": "Implement the per-adapter inbound/outbound I/O contract layer (stage-3 validation half) using plain Python callables through the existing DbC machinery, enforced inside MessageTranslator.translate().",
       "inputs": ["wrappers/sexpr_transform.py", "wrappers/sexpr_stdlib.py", "translation layer / MessageTranslator.translate()"],
       "outputs": ["register_io_contract API", "inbound/outbound enforcement in translate()"],
-      "success_criteria": ["inbound runs before transforms, outbound after", "violations raise contract-violation error with adapter/direction/name/message context", "HEARTPHOENIX_CONTRACTS=off disables"],
+      "success_criteria": ["inbound runs before transforms, outbound after", "violations raise contract-violation error with adapter/direction/name/message context", "HEARTH_PHOENIX_CONTRACTS=off disables"],
       "chunk_id": "io-contracts"
     },
     {
@@ -146,7 +146,7 @@
     {
       "id": "io-contracts",
       "name": "Adaptive-translation I/O contracts (wrappers/translation layer)",
-      "description": "register_io_contract registry + enforcement inside translate() (inbound before transforms, outbound after), plain-Python-callable predicates through existing DbC, HEARTPHOENIX_CONTRACTS=off honored. Self-contained leaf; consumes only existing translate() hook and contract-violation error type.",
+      "description": "register_io_contract registry + enforcement inside translate() (inbound before transforms, outbound after), plain-Python-callable predicates through existing DbC, HEARTH_PHOENIX_CONTRACTS=off honored. Self-contained leaf; consumes only existing translate() hook and contract-violation error type.",
       "queue_ids": ["xlate"],
       "task_ids": ["xlate.io.registry", "xlate.io.enforcement"],
       "boundary_contracts": ["contract:xlate.io.enforcement->docs.reconcile.all"],
@@ -161,7 +161,7 @@
     {
       "id": "self-restart",
       "name": "Self-restart example + e2e (examples/ + tests/integration)",
-      "description": "The piscesdb-shaped example daemon that requests its own CAS-guarded restart from HEARTPHOENIX_BOOTSTRAP_FIFO, plus its integration e2e (new generation observed, old process group gone, tree intact, restarts incremented, reaped recorded). Co-located per spec 4.8.",
+      "description": "The piscesdb-shaped example daemon that requests its own CAS-guarded restart from HEARTH_PHOENIX_BOOTSTRAP_FIFO, plus its integration e2e (new generation observed, old process group gone, tree intact, restarts incremented, reaped recorded). Co-located per spec 4.8.",
       "queue_ids": ["valid"],
       "task_ids": ["valid.selfrestart.example", "valid.selfrestart.e2e"],
       "boundary_contracts": ["contract:mech.bootstrap.respawn-fifo-env->valid.selfrestart.example"],
@@ -365,7 +365,7 @@
       "scope": "internal",
       "verification_strategy": "type_check",
       "type_signature": {"output": "probe(service) -> HealthResult for types pid|heartbeat-file|cmd", "input": "core loop invokes the selected probe each tick"},
-      "invariants": ["'healthy' = probe definition only (exit 0 / fresh mtime / procid-alive)", "cmd probes receive HEARTPHOENIX_BOOTSTRAP_STATE in env"],
+      "invariants": ["'healthy' = probe definition only (exit 0 / fresh mtime / procid-alive)", "cmd probes receive HEARTH_PHOENIX_BOOTSTRAP_STATE in env"],
       "side_effects": ["cmd probe spawns subprocess"],
       "fixtures": [],
       "notes": "Internal to health chunk; HealthStatus enum from health.py is canonical."
@@ -394,7 +394,7 @@
       "maturity": "provisional",
       "scope": "internal",
       "verification_strategy": "test_assertion",
-      "type_signature": {"output": "main(argv) argparse root with --root default from HEARTPHOENIX_FLEET_ROOT; exit codes 0/1/2", "input": "fleet/bootstrap subcommand group registered under the root parser"},
+      "type_signature": {"output": "main(argv) argparse root with --root default from HEARTH_PHOENIX_FLEET_ROOT; exit codes 0/1/2", "input": "fleet/bootstrap subcommand group registered under the root parser"},
       "invariants": ["explicit --root wins over env; neither present -> usage error (exit 2) for fleet/herd"],
       "side_effects": ["none"],
       "fixtures": [],
@@ -440,7 +440,7 @@
       "scope": "internal",
       "verification_strategy": "test_assertion",
       "type_signature": {"output": "register_io_contract(adapter, direction, predicate, name=None) stores (adapter,direction) -> ordered [predicates]; name-keyed replacement; scoping mirrors register_sexpr_transform", "input": "translate() looks up and runs ALL inbound predicates (in registration order) before transforms, ALL outbound after; all must pass"},
-      "invariants": ["predicate is (message:dict)->bool; False or raise = violation", "multiple predicates per (adapter,direction) all must pass, in registration order", "re-registering (adapter,direction,name) replaces that predicate", "HEARTPHOENIX_CONTRACTS=off skips all enforcement"],
+      "invariants": ["predicate is (message:dict)->bool; False or raise = violation", "multiple predicates per (adapter,direction) all must pass, in registration order", "re-registering (adapter,direction,name) replaces that predicate", "HEARTH_PHOENIX_CONTRACTS=off skips all enforcement"],
       "side_effects": ["none (registration is process-local state)"],
       "fixtures": [],
       "notes": "Internal to io-contracts chunk."
@@ -593,7 +593,7 @@
       "scope": "boundary",
       "verification_strategy": "schema_validation",
       "type_signature": {"output": "meta.json = {group, priority, health: null|{type:'pid'}|{type:'heartbeat-file',path,max_age}|{type:'cmd',argv,timeout}, daemon_cmd, graceful_timeout, respawn, env} -- the last four are the resurrection record", "input": "FleetHealthLoop re-reads meta.json every tick: check-source precedence (1) programmatic register(name,check), (2) meta.json health spec, (3) default pid; the resurrection record drives bootstrap-death relaunch"},
-      "invariants": ["absent/null health spec -> default pid probe", "meta.json is re-read every tick (meta edits + new services take effect next tick)", "meta.json is trusted input (0700 root; probes run with loop privileges)", "timeouts/intervals are float seconds; cmd probe receives HEARTPHOENIX_BOOTSTRAP_STATE and cwd=service dir", "a corrupt/missing meta.json reads as absent + logged warning, never crashes the loop"],
+      "invariants": ["absent/null health spec -> default pid probe", "meta.json is re-read every tick (meta edits + new services take effect next tick)", "meta.json is trusted input (0700 root; probes run with loop privileges)", "timeouts/intervals are float seconds; cmd probe receives HEARTH_PHOENIX_BOOTSTRAP_STATE and cwd=service dir", "a corrupt/missing meta.json reads as absent + logged warning, never crashes the loop"],
       "side_effects": ["none (read-only)"],
       "fixtures": [
         {"label": "heartbeat-spec-parsed", "input": {"health": {"type": "heartbeat-file", "path": "/run/svc/hb", "max_age": 30.0}}, "expected_output": {"probe": "heartbeat-file", "healthy_if": "mtime within 30.0s"}, "notes": "happy path: declarative probe parsed"},
@@ -701,11 +701,11 @@
       "scope": "boundary",
       "verification_strategy": "test_assertion",
       "type_signature": {"output": "serve entry: McpWorkerServer(FleetManager(root)).serve() on stdio (blocking)", "input": "hearthphoenix herd --root DIR resolves root then calls the serve entry"},
-      "invariants": ["herd requires a resolvable root (explicit --root or HEARTPHOENIX_FLEET_ROOT), else usage error (exit 2)", "serve speaks the MCP stdio handshake"],
+      "invariants": ["herd requires a resolvable root (explicit --root or HEARTH_PHOENIX_FLEET_ROOT), else usage error (exit 2)", "serve speaks the MCP stdio handshake"],
       "side_effects": ["blocking process serving stdio"],
       "fixtures": [
         {"label": "herd-handshake", "input": {"argv": ["herd", "--root", "/run/fleet"], "root_exists": true}, "expected_output": {"action": "serve", "transport": "stdio", "handshake": "ok"}, "notes": "happy path: herd serves and handshakes"},
-        {"label": "herd-no-root", "input": {"argv": ["herd"], "env_HEARTPHOENIX_FLEET_ROOT": null}, "expected_error": {"type": "usage-error", "exit_code": 2, "reason": "no --root and no HEARTPHOENIX_FLEET_ROOT"}, "notes": "error case: unresolved root is a usage error"}
+        {"label": "herd-no-root", "input": {"argv": ["herd"], "env_HEARTH_PHOENIX_FLEET_ROOT": null}, "expected_error": {"type": "usage-error", "exit_code": 2, "reason": "no --root and no HEARTH_PHOENIX_FLEET_ROOT"}, "notes": "error case: unresolved root is a usage error"}
       ],
       "notes": "Boundary herd->cli. Frozen (spec 4.6)."
     },
@@ -719,7 +719,7 @@
       "scope": "boundary",
       "verification_strategy": "test_assertion",
       "type_signature": {"output": "FleetManager.launch(name, daemon_cmd, group=None, priority=0, respawn='auto', health=None) -> service; atomic-mkdir mutex", "input": "hearthphoenix fleet launch --group --priority --respawn --health-json ...; and bootstrap sugar (hearthphoenix bootstrap NAME --root DIR --respawn M -- CMD) mapping to launch"},
-      "invariants": ["launch mutex: EEXIST with live bootstrap -> error; EEXIST with dead bootstrap -> reconcile/cleanup", "service/run dirs created 0700", "explicit --root wins over HEARTPHOENIX_FLEET_ROOT"],
+      "invariants": ["launch mutex: EEXIST with live bootstrap -> error; EEXIST with dead bootstrap -> reconcile/cleanup", "service/run dirs created 0700", "explicit --root wins over HEARTH_PHOENIX_FLEET_ROOT"],
       "side_effects": ["creates service directory", "spawns bootstrap"],
       "fixtures": [
         {"label": "launch-with-group-priority", "input": {"argv": ["fleet", "launch", "svcA", "--group", "web", "--priority", "10", "--respawn", "hold", "--", "sleep", "1"]}, "expected_output": {"launched": "svcA", "meta": {"group": "web", "priority": 10, "health": null}, "respawn": "hold"}, "notes": "happy path: flags flow into launch + meta.json"},
@@ -862,11 +862,11 @@
       "maturity": "frozen",
       "scope": "boundary",
       "verification_strategy": "test_assertion",
-      "type_signature": {"output": "daemon spawned with HEARTPHOENIX_BOOTSTRAP_FIFO + HEARTPHOENIX_BOOTSTRAP_STATE and stdin=DEVNULL; generation + daemon.pid readable from state; FIFO accepts {cmd:'restart', expect_generation:N}", "input": "example daemon, on a MARKER-FILE trigger, verifies state.daemon.pid == os.getpid() (brief retry) then reads its generation and writes a CAS-guarded restart to the FIFO"},
+      "type_signature": {"output": "daemon spawned with HEARTH_PHOENIX_BOOTSTRAP_FIFO + HEARTH_PHOENIX_BOOTSTRAP_STATE and stdin=DEVNULL; generation + daemon.pid readable from state; FIFO accepts {cmd:'restart', expect_generation:N}", "input": "example daemon, on a MARKER-FILE trigger, verifies state.daemon.pid == os.getpid() (brief retry) then reads its generation and writes a CAS-guarded restart to the FIFO"},
       "invariants": ["trigger is a marker file appearing, NOT stdin (daemons run stdin=DEVNULL)", "startup race guard: daemon confirms state.daemon.pid == os.getpid() before trusting generation (bootstrap writes state after fork with no ordering guarantee)", "daemon requests restart with its own current generation (self-restart never races its successor)", "under auto mode the bootstrap cycles the daemon: group-kill old, spawn new, generation+1, restarts++"],
       "side_effects": ["daemon writes its own FIFO; bootstrap cycles the daemon"],
       "fixtures": [
-        {"label": "self-restart-cycles", "input": {"env": {"HEARTPHOENIX_BOOTSTRAP_FIFO": "/run/svc/cmd", "HEARTPHOENIX_BOOTSTRAP_STATE": "/run/svc/state.json"}, "state_daemon_pid": "os.getpid()", "own_generation": 2, "trigger": "marker-file"}, "expected_output": {"command": {"cmd": "restart", "expect_generation": 2}, "new_generation": 3, "old_group_gone": true, "restarts_incremented": true}, "notes": "happy path (spec 4.8): marker trigger, pid-verified generation"},
+        {"label": "self-restart-cycles", "input": {"env": {"HEARTH_PHOENIX_BOOTSTRAP_FIFO": "/run/svc/cmd", "HEARTH_PHOENIX_BOOTSTRAP_STATE": "/run/svc/state.json"}, "state_daemon_pid": "os.getpid()", "own_generation": 2, "trigger": "marker-file"}, "expected_output": {"command": {"cmd": "restart", "expect_generation": 2}, "new_generation": 3, "old_group_gone": true, "restarts_incremented": true}, "notes": "happy path (spec 4.8): marker trigger, pid-verified generation"},
         {"label": "startup-race-stale-state", "input": {"state_daemon_pid": 9999, "os_getpid": 10001, "own_generation_read": 1, "current_generation": 2}, "expected_error": {"type": "stale-state-must-retry", "reason": "state.daemon.pid != os.getpid(): the daemon must NOT trust generation yet (brief retry); trusting a stale generation 1 would make the CAS self-restart silently no-op"}, "notes": "error case: startup race guard rejects pre-fork-write state"}
       ],
       "notes": "Boundary bootstrap->self-restart. Frozen. Marker-file trigger + startup race guard + env injection (spec 4.1, 4.8)."
@@ -899,11 +899,11 @@
       "scope": "boundary",
       "verification_strategy": "human_review",
       "type_signature": {"output": "hearthphoenix CLI surface (fleet/bootstrap/mcp/herd subcommands, entry point, env-var default root)", "input": "AGENTS.md documents the unified CLI and new env vars"},
-      "invariants": ["documented subcommands/flags match the shipped argparse", "HEARTPHOENIX_FLEET_ROOT documented"],
+      "invariants": ["documented subcommands/flags match the shipped argparse", "HEARTH_PHOENIX_FLEET_ROOT documented"],
       "side_effects": ["none"],
       "fixtures": [
         {"label": "cli-documented", "input": {"doc_section": "AGENTS.md CLI"}, "expected_output": {"subcommands_listed": ["fleet", "bootstrap", "mcp", "herd"], "matches_shipped": true}, "notes": "happy path"},
-        {"label": "missing-envvar-doc", "input": {"doc_section": "AGENTS.md env vars", "omits": "HEARTPHOENIX_FLEET_ROOT"}, "expected_error": {"type": "doc-incomplete", "reason": "new env vars must be documented (spec 4.9, 6)"}, "notes": "error case"}
+        {"label": "missing-envvar-doc", "input": {"doc_section": "AGENTS.md env vars", "omits": "HEARTH_PHOENIX_FLEET_ROOT"}, "expected_error": {"type": "doc-incomplete", "reason": "new env vars must be documented (spec 4.9, 6)"}, "notes": "error case"}
       ],
       "notes": "Boundary cli->docs. Frozen. Transitively orders docs after fleet+health via the CLI surface."
     },
@@ -916,7 +916,7 @@
       "maturity": "frozen",
       "scope": "boundary",
       "verification_strategy": "human_review",
-      "type_signature": {"output": "I/O contracts use plain Python callables through existing DbC (handoff open question 1 closed); S-expr predicates deferred", "input": "AGENTS.md / design docs note the decision and HEARTPHOENIX_CONTRACTS behavior"},
+      "type_signature": {"output": "I/O contracts use plain Python callables through existing DbC (handoff open question 1 closed); S-expr predicates deferred", "input": "AGENTS.md / design docs note the decision and HEARTH_PHOENIX_CONTRACTS behavior"},
       "invariants": ["documented predicate language matches the implementation (plain callables, no new DSL)"],
       "side_effects": ["none"],
       "fixtures": [
@@ -965,14 +965,14 @@
       "subsystem": "bootstrap",
       "component": "respawn-fifo-env",
       "name": "Hold/auto respawn + FIFO command x state matrix + env fixity",
-      "description": "Add --respawn {auto,hold} CLI flag + constructor param (default auto). In hold mode, on daemon death record status held-dead + held_exit and wait for FIFO commands (decide nothing); auto mode keeps today's behavior (group-kill then respawn). Implement the normative FIFO command x state matrix: restart -- running -> cycle (group-kill then spawn), held-dead/stopped -> spawn; stop -- running -> group-kill and record stopped, otherwise no-op; spawn -- running -> warn-and-no-op (idempotent start), held-dead/stopped -> spawn. All three honor expect_generation (mismatch -> logged no-op). spawn/restart with no argv reuse the stored daemon argv; a custom-argv spawn must fit the PIPE_BUF line limit. Discard oversized/malformed FIFO lines (< 4096 PIPE_BUF) with a log. Env fixity: the daemon env is fixed at bootstrap launch (the launch env plus injected HEARTPHOENIX_BOOTSTRAP_FIFO + HEARTPHOENIX_BOOTSTRAP_STATE, spawned with stdin=DEVNULL); FIFO respawns reuse it unchanged. Unit + integration tests: full command x state matrix; hold-mode records held-dead and does not respawn; CAS restart (stale no-ops, current restarts); malformed/oversized-line discard; stored-argv reuse; custom-argv PIPE_BUF bound; env vars present and fixed across respawns.",
+      "description": "Add --respawn {auto,hold} CLI flag + constructor param (default auto). In hold mode, on daemon death record status held-dead + held_exit and wait for FIFO commands (decide nothing); auto mode keeps today's behavior (group-kill then respawn). Implement the normative FIFO command x state matrix: restart -- running -> cycle (group-kill then spawn), held-dead/stopped -> spawn; stop -- running -> group-kill and record stopped, otherwise no-op; spawn -- running -> warn-and-no-op (idempotent start), held-dead/stopped -> spawn. All three honor expect_generation (mismatch -> logged no-op). spawn/restart with no argv reuse the stored daemon argv; a custom-argv spawn must fit the PIPE_BUF line limit. Discard oversized/malformed FIFO lines (< 4096 PIPE_BUF) with a log. Env fixity: the daemon env is fixed at bootstrap launch (the launch env plus injected HEARTH_PHOENIX_BOOTSTRAP_FIFO + HEARTH_PHOENIX_BOOTSTRAP_STATE, spawned with stdin=DEVNULL); FIFO respawns reuse it unchanged. Unit + integration tests: full command x state matrix; hold-mode records held-dead and does not respawn; CAS restart (stale no-ops, current restarts); malformed/oversized-line discard; stored-argv reuse; custom-argv PIPE_BUF bound; env vars present and fixed across respawns.",
       "inputs": ["spec 3.2 CAS", "spec 3.4 PIPE_BUF", "spec 4.1 respawn/command-x-state matrix/env fixity/argv reuse", "state schema (launch_env_hash) + group-kill"],
       "input_artifacts": ["hearthphoenix/bootstrap.py"],
       "outputs": ["respawn policy + command x state matrix + CAS FIFO + env fixity"],
       "output_artifacts": ["hearthphoenix/bootstrap.py (respawn/fifo/env)", "tests/test_bootstrap_cas.py", "tests/test_bootstrap_command_matrix.py", "tests/integration/test_hold_mode.py"],
       "dependencies": ["mech.bootstrap.state-generation", "mech.bootstrap.pgroup-signals"],
       "estimated_effort": {"relative_size": "L", "token_estimate": 2400, "notes": "respawn modes + command-x-state matrix + CAS + env fixity + argv + malformed handling + tests"},
-      "acceptance_criteria": ["FIFO command x state matrix implemented exactly per spec 4.1 (direct unit test per cell)", "hold mode records held-dead + held_exit and waits (no auto-respawn)", "auto mode group-kills then respawns, generation+1, restarts++", "expect_generation CAS: stale no-ops (INFO), current acts (spec 5.4)", "oversized/malformed FIFO lines discarded with a log", "spawn/restart reuse stored argv; custom-argv spawn must fit PIPE_BUF", "daemon env fixed at launch (launch env + injected HEARTPHOENIX_BOOTSTRAP_FIFO/_STATE, stdin=DEVNULL) and reused unchanged across FIFO respawns"],
+      "acceptance_criteria": ["FIFO command x state matrix implemented exactly per spec 4.1 (direct unit test per cell)", "hold mode records held-dead + held_exit and waits (no auto-respawn)", "auto mode group-kills then respawns, generation+1, restarts++", "expect_generation CAS: stale no-ops (INFO), current acts (spec 5.4)", "oversized/malformed FIFO lines discarded with a log", "spawn/restart reuse stored argv; custom-argv spawn must fit PIPE_BUF", "daemon env fixed at launch (launch env + injected HEARTH_PHOENIX_BOOTSTRAP_FIFO/_STATE, stdin=DEVNULL) and reused unchanged across FIFO respawns"],
       "metadata": {"requires_human_input": false, "can_run_in_parallel": true, "blocked_by_external_dependency": false, "chunk_id": "bootstrap", "contracts": {"provides": ["contract:mech.bootstrap.respawn-fifo-env->mech.handle.cas-api", "contract:mech.bootstrap.respawn-fifo-env->mech.lifecycle.proxy", "contract:mech.bootstrap.respawn-fifo-env->valid.integration.deathmatrix", "contract:mech.bootstrap.respawn-fifo-env->valid.integration.invariants", "contract:mech.bootstrap.respawn-fifo-env->valid.selfrestart.example"], "requires": ["contract:mech.bootstrap.state-generation->mech.bootstrap.respawn-fifo-env", "contract:mech.bootstrap.pgroup-signals->mech.bootstrap.respawn-fifo-env"]}, "mode": "validated", "notes": "Encodes CAS + hold-mode-records-nothing invariants (spec 2, 3.2)."}
     },
     {
@@ -1109,14 +1109,14 @@
       "subsystem": "health",
       "component": "probes",
       "name": "Declarative + programmatic health probes",
-      "description": "Implement the probe set returning hearthphoenix.health.HealthResult: {type:'pid'} (healthy iff daemon_alive() procid-checked, the default), {type:'heartbeat-file', path, max_age} (healthy iff file mtime within max_age seconds), {type:'cmd', argv, timeout} (healthy iff command exits 0 within timeout; env includes HEARTPHOENIX_BOOTSTRAP_STATE; cwd = the service dir). meta.json/cmd argv is trusted input (0700 fleet root; probes run with the loop's privileges). Unknown probe types rejected. Unit tests: each probe type happy + unhealthy; cmd env injection + cwd = service dir; unknown type ValueError.",
+      "description": "Implement the probe set returning hearthphoenix.health.HealthResult: {type:'pid'} (healthy iff daemon_alive() procid-checked, the default), {type:'heartbeat-file', path, max_age} (healthy iff file mtime within max_age seconds), {type:'cmd', argv, timeout} (healthy iff command exits 0 within timeout; env includes HEARTH_PHOENIX_BOOTSTRAP_STATE; cwd = the service dir). meta.json/cmd argv is trusted input (0700 fleet root; probes run with the loop's privileges). Unknown probe types rejected. Unit tests: each probe type happy + unhealthy; cmd env injection + cwd = service dir; unknown type ValueError.",
       "inputs": ["spec 4.5 probe types (cwd=service dir) + meta trust boundary", "health.py HealthCheck/HealthResult/HealthStatus"],
       "input_artifacts": ["hearthphoenix/health.py"],
       "outputs": ["probe implementations"],
       "output_artifacts": ["hearthphoenix/fleet_health.py (probes)", "tests/test_health_probes.py"],
       "dependencies": [],
       "estimated_effort": {"relative_size": "M", "token_estimate": 1400, "notes": "three probe types + cwd + tests"},
-      "acceptance_criteria": ["pid/heartbeat-file/cmd probes return correct HealthResult", "'healthy' = probe definition only (exit 0 / fresh mtime / procid-alive)", "cmd probe receives HEARTPHOENIX_BOOTSTRAP_STATE and runs with cwd = service dir (direct test)", "unknown probe type rejected"],
+      "acceptance_criteria": ["pid/heartbeat-file/cmd probes return correct HealthResult", "'healthy' = probe definition only (exit 0 / fresh mtime / procid-alive)", "cmd probe receives HEARTH_PHOENIX_BOOTSTRAP_STATE and runs with cwd = service dir (direct test)", "unknown probe type rejected"],
       "metadata": {"requires_human_input": false, "can_run_in_parallel": true, "blocked_by_external_dependency": false, "chunk_id": "health", "contracts": {"provides": ["contract:svc.health.probes->svc.health.core"], "requires": []}, "mode": "validated", "notes": "HealthStatus enum is canonical vocabulary (spec 6)."}
     },
     {
@@ -1157,7 +1157,7 @@
       "subsystem": "cli",
       "component": "entry-dispatcher",
       "name": "CLI entry point + root dispatcher",
-      "description": "Create cli.py main(argv) argparse root and __main__.py (python -m hearthphoenix equivalent). Add [project.scripts] hearthphoenix = 'hearthphoenix.cli:main' to pyproject.toml plus a minor version bump. --root defaults to $HEARTPHOENIX_FLEET_ROOT when set; explicit flag wins; neither present -> usage error for fleet/herd subcommands. Exit codes: 0 success, 1 operational failure, 2 usage error. Unit tests: entry point resolves; --root resolution precedence; exit-code mapping.",
+      "description": "Create cli.py main(argv) argparse root and __main__.py (python -m hearthphoenix equivalent). Add [project.scripts] hearthphoenix = 'hearthphoenix.cli:main' to pyproject.toml plus a minor version bump. --root defaults to $HEARTH_PHOENIX_FLEET_ROOT when set; explicit flag wins; neither present -> usage error for fleet/herd subcommands. Exit codes: 0 success, 1 operational failure, 2 usage error. Unit tests: entry point resolves; --root resolution precedence; exit-code mapping.",
       "inputs": ["spec 4.6 entry point + root default + exit codes", "pyproject.toml"],
       "input_artifacts": ["pyproject.toml"],
       "outputs": ["cli entry point + dispatcher skeleton"],
@@ -1173,7 +1173,7 @@
       "subsystem": "cli",
       "component": "subcommands-fleet",
       "name": "CLI fleet + bootstrap subcommands",
-      "description": "Wire the fleet subcommand surface (delegating to FleetManager + FleetHealthLoop): fleet launch --group --priority --respawn --health-json (and --env); new subcommands shutdown, status-running|status-stopped|status-error|status-degraded, watch [--interval N] -> FleetHealthLoop foreground. hearthphoenix bootstrap <name> --root DIR [--respawn M] -- CMD as sugar for fleet launch (the design's bootstrap <service> spelling). RAW-VS-SUGAR DISAMBIGUATION: presence of --fifo/--state selects RAW mode (delegates to bootstrap.main); otherwise the fleet sugar applies and <name> + a root (flag or $HEARTPHOENIX_FLEET_ROOT) are required. Integration smoke tests (spec 5.9): fleet launch/status/watch subprocess-driven, AND assert the generated MCP tool schemas for new/changed FleetManager signatures (list/dict params, filter methods).",
+      "description": "Wire the fleet subcommand surface (delegating to FleetManager + FleetHealthLoop): fleet launch --group --priority --respawn --health-json (and --env); new subcommands shutdown, status-running|status-stopped|status-error|status-degraded, watch [--interval N] -> FleetHealthLoop foreground. hearthphoenix bootstrap <name> --root DIR [--respawn M] -- CMD as sugar for fleet launch (the design's bootstrap <service> spelling). RAW-VS-SUGAR DISAMBIGUATION: presence of --fifo/--state selects RAW mode (delegates to bootstrap.main); otherwise the fleet sugar applies and <name> + a root (flag or $HEARTH_PHOENIX_FLEET_ROOT) are required. Integration smoke tests (spec 5.9): fleet launch/status/watch subprocess-driven, AND assert the generated MCP tool schemas for new/changed FleetManager signatures (list/dict params, filter methods).",
       "inputs": ["spec 4.6 fleet/bootstrap subcommands + raw-vs-sugar disambiguation", "spec 5.9 CLI smoke incl. MCP tool schema assertions", "FleetManager methods (frozen)", "FleetHealthLoop (frozen)", "bootstrap.main"],
       "input_artifacts": ["hearthphoenix/fleet.py", "hearthphoenix/bootstrap.py"],
       "outputs": ["fleet + bootstrap subcommands"],
@@ -1253,14 +1253,14 @@
       "subsystem": "io",
       "component": "enforcement",
       "name": "I/O contract enforcement in translate()",
-      "description": "Enforce registered contracts inside MessageTranslator.translate() at the enumerated hook point (where register_sexpr_transform already integrates): inbound contracts run before transforms, outbound after. A violation raises the existing contract-violation error type carrying adapter name, direction, predicate name, and an offending-message summary. Honor HEARTPHOENIX_CONTRACTS=off (global kill switch). Unit tests (spec 5.10): inbound/outbound violation raises with context; off disables; sexpr-transform interplay (contracts gate transform output) when pisces present.",
+      "description": "Enforce registered contracts inside MessageTranslator.translate() at the enumerated hook point (where register_sexpr_transform already integrates): inbound contracts run before transforms, outbound after. A violation raises the existing contract-violation error type carrying adapter name, direction, predicate name, and an offending-message summary. Honor HEARTH_PHOENIX_CONTRACTS=off (global kill switch). Unit tests (spec 5.10): inbound/outbound violation raises with context; off disables; sexpr-transform interplay (contracts gate transform output) when pisces present.",
       "inputs": ["spec 4.7 enforcement + kill switch", "MessageTranslator.translate() hook", "registry (internal)"],
       "input_artifacts": ["hearthphoenix/wrappers/sexpr_transform.py"],
       "outputs": ["inbound/outbound enforcement"],
       "output_artifacts": ["hearthphoenix/wrappers/io_contracts.py (enforcement)", "tests/test_io_contract_enforcement.py"],
       "dependencies": ["xlate.io.registry"],
       "estimated_effort": {"relative_size": "M", "token_estimate": 1400, "notes": "translate() hook + kill switch + sexpr interplay + tests"},
-      "acceptance_criteria": ["inbound runs before transforms, outbound after, inside translate()", "violation raises the existing contract-violation error with adapter/direction/name/message summary", "HEARTPHOENIX_CONTRACTS=off disables enforcement", "sexpr-transform interplay: contracts gate transform output (pisces present)"],
+      "acceptance_criteria": ["inbound runs before transforms, outbound after, inside translate()", "violation raises the existing contract-violation error with adapter/direction/name/message summary", "HEARTH_PHOENIX_CONTRACTS=off disables enforcement", "sexpr-transform interplay: contracts gate transform output (pisces present)"],
       "metadata": {"requires_human_input": false, "can_run_in_parallel": true, "blocked_by_external_dependency": false, "chunk_id": "io-contracts", "contracts": {"provides": ["contract:xlate.io.enforcement->docs.reconcile.all"], "requires": ["contract:xlate.io.registry->xlate.io.enforcement"]}, "mode": "validated", "notes": "Self-contained leaf chunk; highest quality metric."}
     },
     {
@@ -1269,7 +1269,7 @@
       "subsystem": "selfrestart",
       "component": "example",
       "name": "Self-restart example daemon",
-      "description": "Add an examples/ daemon that, on a trigger, reads HEARTPHOENIX_BOOTSTRAP_FIFO and its own generation (from HEARTPHOENIX_BOOTSTRAP_STATE) and requests its own restart with the CAS guard {cmd:'restart', expect_generation:<own generation>}. The trigger is a MARKER FILE APPEARING ONLY -- it cannot be stdin, because the bootstrap spawns daemons with stdin=DEVNULL. STARTUP RACE GUARD: before trusting generation, the daemon verifies state.daemon.pid == os.getpid() in a brief retry loop -- the bootstrap writes the new state after fork with no ordering guarantee relative to the daemon's first read, and a stale generation would make the CAS self-restart silently no-op. The piscesdb-shaped canonical use case. Unit test: the daemon composes the correct CAS command from env + state; the startup guard rejects a stale (pid-mismatch) state and retries.",
+      "description": "Add an examples/ daemon that, on a trigger, reads HEARTH_PHOENIX_BOOTSTRAP_FIFO and its own generation (from HEARTH_PHOENIX_BOOTSTRAP_STATE) and requests its own restart with the CAS guard {cmd:'restart', expect_generation:<own generation>}. The trigger is a MARKER FILE APPEARING ONLY -- it cannot be stdin, because the bootstrap spawns daemons with stdin=DEVNULL. STARTUP RACE GUARD: before trusting generation, the daemon verifies state.daemon.pid == os.getpid() in a brief retry loop -- the bootstrap writes the new state after fork with no ordering guarantee relative to the daemon's first read, and a stale generation would make the CAS self-restart silently no-op. The piscesdb-shaped canonical use case. Unit test: the daemon composes the correct CAS command from env + state; the startup guard rejects a stale (pid-mismatch) state and retries.",
       "inputs": ["spec 4.8 example (marker-file trigger, startup race guard)", "bootstrap env injection + FIFO CAS (frozen)"],
       "input_artifacts": ["hearthphoenix/bootstrap.py"],
       "outputs": ["self-restart example daemon"],
@@ -1333,7 +1333,7 @@
       "subsystem": "reconcile",
       "component": "all",
       "name": "Docs reconciliation + package surface (AGENTS.md, PLAN.md, readme-docs, __init__.py)",
-      "description": "Reconcile docs with this cycle AND export the cycle's public API. AGENTS.md - fix stale phase status (phases 1-3 done + this cycle), regenerate the module inventory (add bootstrap.py, bootstrap_handle.py, fleet.py, procid.py, mcp_schema.py, mcp_server.py, and this cycle's new modules bootstrap_lifecycle.py, lockfile.py, fleet_health.py, cli.py, wrappers/io_contracts.py), regenerate the design/ doc list, document new env vars (HEARTPHOENIX_BOOTSTRAP_FIFO/STATE, HEARTPHOENIX_FLEET_ROOT), document the unified CLI, document the run-dir layout + single-restart-authority + reconcile-on-connect principles + the bootstrap.log stdio-routing behavior change (spec 4.1). PLAN.md - mark open question 2 closed by hold-mode/adoption. design/bootstrap-subreaper-design.md - short addendum pointing here for hold mode, pgroup containment, generation/CAS, env injection. readme-docs/ - user-facing section for the unified hearthphoenix CLI (fleet, bootstrap, watch, herd) and the supervised-worker-under-bootstrap pattern; a deployment example running herd and watch as fleet services at HIGH priority (foundational -- stop last); bootstrap.log rotation as an operator concern (logrotate with copytruncate). PACKAGE SURFACE (spec 4.9a): export the new public API (BootstrapLifecycle, BootstrapProcessProxy, FleetHealthLoop, register_io_contract, ...) from hearthphoenix/__init__.py per the existing export convention (its transitive dependencies -- adoption, cli-subcommands, io-enforcement -- guarantee every exported class already exists). Verify documented interfaces match the shipped implementation.",
+      "description": "Reconcile docs with this cycle AND export the cycle's public API. AGENTS.md - fix stale phase status (phases 1-3 done + this cycle), regenerate the module inventory (add bootstrap.py, bootstrap_handle.py, fleet.py, procid.py, mcp_schema.py, mcp_server.py, and this cycle's new modules bootstrap_lifecycle.py, lockfile.py, fleet_health.py, cli.py, wrappers/io_contracts.py), regenerate the design/ doc list, document new env vars (HEARTH_PHOENIX_BOOTSTRAP_FIFO/STATE, HEARTH_PHOENIX_FLEET_ROOT), document the unified CLI, document the run-dir layout + single-restart-authority + reconcile-on-connect principles + the bootstrap.log stdio-routing behavior change (spec 4.1). PLAN.md - mark open question 2 closed by hold-mode/adoption. design/bootstrap-subreaper-design.md - short addendum pointing here for hold mode, pgroup containment, generation/CAS, env injection. readme-docs/ - user-facing section for the unified hearthphoenix CLI (fleet, bootstrap, watch, herd) and the supervised-worker-under-bootstrap pattern; a deployment example running herd and watch as fleet services at HIGH priority (foundational -- stop last); bootstrap.log rotation as an operator concern (logrotate with copytruncate). PACKAGE SURFACE (spec 4.9a): export the new public API (BootstrapLifecycle, BootstrapProcessProxy, FleetHealthLoop, register_io_contract, ...) from hearthphoenix/__init__.py per the existing export convention (its transitive dependencies -- adoption, cli-subcommands, io-enforcement -- guarantee every exported class already exists). Verify documented interfaces match the shipped implementation.",
       "inputs": ["spec 4.0 run-dir layout", "spec 4.9 docs + readme-docs + logrotate", "spec 4.9a package surface", "shipped implementations", "authority + reconcile principles (frozen)", "CLI surface (frozen)", "predicate decision (frozen)"],
       "input_artifacts": ["AGENTS.md", "PLAN.md", "design/bootstrap-subreaper-design.md", "hearthphoenix/__init__.py"],
       "outputs": ["reconciled docs + exported package surface"],
@@ -1479,7 +1479,7 @@
       "a15 (spec 5 blanket rule): 'every normative rule gets >=1 direct unit test in its owning chunk' is encoded into the relevant tasks' acceptance_criteria (marked 'direct test') rather than as separate test tasks, consistent with the tests-are-part-of-implementation rule; the integration-fixture teardown guarantee is encoded into the integration and self-restart-e2e task acceptance criteria."
     ],
     "conventions": [
-      {"id": "env-prefix", "statement": "All environment variables use the HEARTPHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTPHOENIX_BOOTSTRAP_FIFO, HEARTPHOENIX_BOOTSTRAP_STATE, HEARTPHOENIX_FLEET_ROOT (CLI default root).", "applies_to": ["*"]},
+      {"id": "env-prefix", "statement": "All environment variables use the HEARTH_PHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTH_PHOENIX_BOOTSTRAP_FIFO, HEARTH_PHOENIX_BOOTSTRAP_STATE, HEARTH_PHOENIX_FLEET_ROOT (CLI default root).", "applies_to": ["*"]},
       {"id": "ownership", "statement": "owner.lock in a run_dir names the sole policy authority by procid (pid+start_jiffies), written atomically; staleness is 'procid no longer alive', checked at claim time (reconcile-on-connect). Released on clean stop; a crash leaves it stale for reclaim.", "applies_to": ["bootstrap", "lifecycle"]},
       {"id": "dir-perms", "statement": "run/service directories are created 0700; FIFO write access is daemon control, so directories must not be group/world writable.", "applies_to": ["bootstrap", "fleet"]},
       {"id": "timeouts", "statement": "All timeouts/intervals are float seconds. Intervals/deadlines are measured with time.monotonic(); on-disk timestamps are wall-clock epoch floats (time.time()).", "applies_to": ["*"]},

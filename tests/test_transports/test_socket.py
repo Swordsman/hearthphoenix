@@ -71,7 +71,7 @@ def socket_transport():
 
 def test_configure(socket_transport: SocketTransport):
     cfg = socket_transport.configure()
-    assert cfg["HEARTPHOENIX_TRANSPORT"] == "socket"
+    assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "socket"
 
 
 def test_health_check(socket_transport: SocketTransport):

@@ -31,7 +31,7 @@ def write_heartbeat(path: str, status: str = "ok"):
 
 def test_configure(file_transport: FileTransport):
     cfg = file_transport.configure()
-    assert cfg["HEARTPHOENIX_TRANSPORT"] == "file"
+    assert cfg["HEARTH_PHOENIX_TRANSPORT"] == "file"
 
 
 def test_health_check_missing(file_transport: FileTransport):

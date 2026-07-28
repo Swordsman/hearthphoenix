@@ -7,7 +7,7 @@
 **Name**: Self-restart example daemon
 **Wave**: 1 | **Size**: S
 
-Add an examples/ daemon that, on a trigger, reads HEARTPHOENIX_BOOTSTRAP_FIFO and its own generation (from HEARTPHOENIX_BOOTSTRAP_STATE) and requests its own restart with the CAS guard {cmd:'restart', expect_generation:<own generation>}. The trigger is a MARKER FILE APPEARING ONLY -- it cannot be stdin, because the bootstrap spawns daemons with stdin=DEVNULL. STARTUP RACE GUARD: before trusting generation, the daemon verifies state.daemon.pid == os.getpid() in a brief retry loop -- the bootstrap writes the new state after fork with no ordering guarantee relative to the daemon's first read, and a stale generation would make the CAS self-restart silently no-op. The piscesdb-shaped canonical use case. Unit test: the daemon composes the correct CAS command from env + state; the startup guard rejects a stale (pid-mismatch) state and retries.
+Add an examples/ daemon that, on a trigger, reads HEARTH_PHOENIX_BOOTSTRAP_FIFO and its own generation (from HEARTH_PHOENIX_BOOTSTRAP_STATE) and requests its own restart with the CAS guard {cmd:'restart', expect_generation:<own generation>}. The trigger is a MARKER FILE APPEARING ONLY -- it cannot be stdin, because the bootstrap spawns daemons with stdin=DEVNULL. STARTUP RACE GUARD: before trusting generation, the daemon verifies state.daemon.pid == os.getpid() in a brief retry loop -- the bootstrap writes the new state after fork with no ordering guarantee relative to the daemon's first read, and a stale generation would make the CAS self-restart silently no-op. The piscesdb-shaped canonical use case. Unit test: the daemon composes the correct CAS command from env + state; the startup guard rejects a stale (pid-mismatch) state and retries.
 
 **Scope note**: example daemon + marker trigger + startup guard + unit test
 
@@ -72,7 +72,7 @@ Interfaces you consume. Do not redesign them; do not implement them.
 
 **Signature**:
 ```
-output: daemon spawned with HEARTPHOENIX_BOOTSTRAP_FIFO + HEARTPHOENIX_BOOTSTRAP_STATE and stdin=DEVNULL; generation + daemon.pid readable from state; FIFO accepts {cmd:'restart', expect_generation:N}
+output: daemon spawned with HEARTH_PHOENIX_BOOTSTRAP_FIFO + HEARTH_PHOENIX_BOOTSTRAP_STATE and stdin=DEVNULL; generation + daemon.pid readable from state; FIFO accepts {cmd:'restart', expect_generation:N}
 input: example daemon, on a MARKER-FILE trigger, verifies state.daemon.pid == os.getpid() (brief retry) then reads its generation and writes a CAS-guarded restart to the FIFO
 ```
 
@@ -87,7 +87,7 @@ input: example daemon, on a MARKER-FILE trigger, verifies state.daemon.pid == os
 ## Semantic Conventions
 Authoritative interpretations for this project. Do not guess or substitute your own -- a component can be individually correct and still be mutually anti-symmetric with its neighbours if it invents a convention.
 
-- **env-prefix**: All environment variables use the HEARTPHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTPHOENIX_BOOTSTRAP_FIFO, HEARTPHOENIX_BOOTSTRAP_STATE, HEARTPHOENIX_FLEET_ROOT (CLI default root).
+- **env-prefix**: All environment variables use the HEARTH_PHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTH_PHOENIX_BOOTSTRAP_FIFO, HEARTH_PHOENIX_BOOTSTRAP_STATE, HEARTH_PHOENIX_FLEET_ROOT (CLI default root).
 - **timeouts**: All timeouts/intervals are float seconds. Intervals/deadlines are measured with time.monotonic(); on-disk timestamps are wall-clock epoch floats (time.time()).
 - **fifo-protocol**: FIFO commands are newline-delimited UTF-8 JSON, each line < 4096 bytes (POSIX PIPE_BUF); writers open write-only non-transactionally; unknown fields ignored; malformed/oversized lines discarded with a log.
 - **atomic-files**: state/meta/health JSON files are always written atomically (temp file + os.rename in the same directory). Reader robustness: every reader treats a missing or unparseable file -- or a missing directory, including the fleet root itself -- as 'absent' plus a logged warning, never an exception that propagates. A corrupt hand-edited meta.json must not crash the watch loop or a status call.

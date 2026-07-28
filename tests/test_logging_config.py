@@ -53,8 +53,8 @@ def test_configure_logging_json():
 
 
 def test_auto_configure_from_env(monkeypatch):
-    monkeypatch.setenv("HEARTPHOENIX_LOG_FORMAT", "json")
-    monkeypatch.setenv("HEARTPHOENIX_LOG_LEVEL", "WARNING")
+    monkeypatch.setenv("HEARTH_PHOENIX_LOG_FORMAT", "json")
+    monkeypatch.setenv("HEARTH_PHOENIX_LOG_LEVEL", "WARNING")
     auto_configure()
     logger = logging.getLogger("hearthphoenix")
     assert logger.level == logging.WARNING

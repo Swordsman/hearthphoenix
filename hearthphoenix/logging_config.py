@@ -82,6 +82,6 @@ def configure_logging(
 
 def auto_configure() -> None:
     """Auto-configure logging from environment variables."""
-    fmt = os.environ.get("HEARTPHOENIX_LOG_FORMAT", "text").lower()
-    level = os.environ.get("HEARTPHOENIX_LOG_LEVEL", "INFO").upper()
+    fmt = os.environ.get("HEARTH_PHOENIX_LOG_FORMAT", "text").lower()
+    level = os.environ.get("HEARTH_PHOENIX_LOG_LEVEL", "INFO").upper()
     configure_logging(json_format=(fmt == "json"), level=level)

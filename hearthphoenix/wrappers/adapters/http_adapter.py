@@ -102,13 +102,13 @@ class HttpAdapter(InterfaceAdapter):
 
     def configure(self) -> dict[str, str]:
         cfg: dict[str, str] = {
-            "HEARTPHOENIX_TRANSPORT": "http_adapter",
+            "HEARTH_PHOENIX_TRANSPORT": "http_adapter",
         }
         if self._direction in (InterfaceDirection.FRONTEND, InterfaceDirection.BIDIRECTIONAL):
-            cfg["HEARTPHOENIX_HTTP_PORT"] = str(self.port)
-            cfg["HEARTPHOENIX_HTTP_HOST"] = self.host
+            cfg["HEARTH_PHOENIX_HTTP_PORT"] = str(self.port)
+            cfg["HEARTH_PHOENIX_HTTP_HOST"] = self.host
         if self.backend_url:
-            cfg["HEARTPHOENIX_HTTP_BACKEND_URL"] = self.backend_url
+            cfg["HEARTH_PHOENIX_HTTP_BACKEND_URL"] = self.backend_url
         return cfg
 
     def start(self) -> None:

@@ -92,7 +92,7 @@ _No fixtures on this contract (internal/provisional). Derive your own cases from
 **Type**: schema
 **Scope**: boundary | **Maturity**: frozen
 **Consumer**: `svc.health.core`
-**Contract hash**: `db53fcc430447dab`
+**Contract hash**: `72b3d43ffe6cbc23`
 **Verification**: schema_validation
 
 **Signature**:
@@ -105,7 +105,7 @@ input: FleetHealthLoop re-reads meta.json every tick: check-source precedence (1
 - absent/null health spec -> default pid probe
 - meta.json is re-read every tick (meta edits + new services take effect next tick)
 - meta.json is trusted input (0700 root; probes run with loop privileges)
-- timeouts/intervals are float seconds; cmd probe receives HEARTPHOENIX_BOOTSTRAP_STATE and cwd=service dir
+- timeouts/intervals are float seconds; cmd probe receives HEARTH_PHOENIX_BOOTSTRAP_STATE and cwd=service dir
 - a corrupt/missing meta.json reads as absent + logged warning, never crashes the loop
 
 **Side Effects**:
@@ -128,7 +128,7 @@ input: FleetHealthLoop re-reads meta.json every tick: check-source precedence (1
 **Type**: interface
 **Scope**: boundary | **Maturity**: frozen
 **Consumer**: `svc.cli.subcommands-fleet`
-**Contract hash**: `a17b2dfa568f3b4e`
+**Contract hash**: `533874ae119ae1b4`
 **Verification**: test_assertion
 
 **Signature**:
@@ -140,7 +140,7 @@ input: hearthphoenix fleet launch --group --priority --respawn --health-json ...
 **Invariants**:
 - launch mutex: EEXIST with live bootstrap -> error; EEXIST with dead bootstrap -> reconcile/cleanup
 - service/run dirs created 0700
-- explicit --root wins over HEARTPHOENIX_FLEET_ROOT
+- explicit --root wins over HEARTH_PHOENIX_FLEET_ROOT
 
 **Side Effects**:
 - creates service directory
@@ -166,7 +166,7 @@ _This task has no upstream dependencies._
 ## Semantic Conventions
 Authoritative interpretations for this project. Do not guess or substitute your own -- a component can be individually correct and still be mutually anti-symmetric with its neighbours if it invents a convention.
 
-- **env-prefix**: All environment variables use the HEARTPHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTPHOENIX_BOOTSTRAP_FIFO, HEARTPHOENIX_BOOTSTRAP_STATE, HEARTPHOENIX_FLEET_ROOT (CLI default root).
+- **env-prefix**: All environment variables use the HEARTH_PHOENIX_ prefix (no TH), matching the existing quirk. New vars this cycle: HEARTH_PHOENIX_BOOTSTRAP_FIFO, HEARTH_PHOENIX_BOOTSTRAP_STATE, HEARTH_PHOENIX_FLEET_ROOT (CLI default root).
 - **dir-perms**: run/service directories are created 0700; FIFO write access is daemon control, so directories must not be group/world writable.
 - **timeouts**: All timeouts/intervals are float seconds. Intervals/deadlines are measured with time.monotonic(); on-disk timestamps are wall-clock epoch floats (time.time()).
 - **priority**: priority is int, default 0. Shutdown order is ascending (0 stops first); higher priority = more foundational = stops last. Start order (future) would be the reverse. Group is a label only -- it filters and reports; it never affects ordering this cycle (priority does).
