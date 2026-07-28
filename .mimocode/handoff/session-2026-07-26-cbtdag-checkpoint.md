@@ -108,7 +108,51 @@ version, so nothing declares which pisces commit the s-expr layer requires. The
 `_require_pisces()` error message says "not installed" when the real condition is
 often "too old."
 
-## Open Decisions — all four are Joe's, none are blocking-blocked
+## DECISIONS MADE 2026-07-27 — these supersede the Open Decisions below
+
+**Dispatch is approved and unblocked. Do not re-litigate any of this; just run it.**
+
+1. **Run continuously. No pause points, no wave-boundary stops.** Joe's words: the
+   executor "hands out tasks and has no business doing any oversight on workers who
+   haven't failed or completed anyway — in fact it's considered a failure mode if the
+   executor DOES try to meddle in the other workers' tasks." This matches
+   `worker_autonomy.md` exactly. Dispatch, collect done/stuck, verify at chunk
+   boundaries, keep going. Stop only on failure.
+2. **Kimi = Moonshot web UI + GitHub plugin.** Joe installed a GitHub plugin for Kimi
+   on 2026-07-27, so Kimi is connected to GitHub directly. Delivery is flexible and
+   low-stakes: make an aimpack and upload it, or just tell the swarm to clone the repo
+   and work. The swarm can use GitHub too. Once the build starts it is essentially
+   hands-free.
+3. **K3 is trusted — "solid af."** No probe task needed. Reallocate upward: K3 takes
+   real subtle work, not just the mechanical tier. Suggested revision (revisable):
+   - **Claude (5):** `mech.bootstrap.state-generation` (9 boundaries hang off it),
+     `mech.bootstrap.respawn-fifo-env` (CAS + command x state matrix),
+     `mech.lifecycle.adoption`, `valid.integration.deathmatrix`,
+     `valid.integration.invariants`
+   - **K3 (12):** `mech.bootstrap.pgroup-signals`, `mech.lifecycle.proxy`,
+     `svc.health.core`, `svc.health.policy`, `valid.selfrestart.e2e`, plus its former
+     mechanical tier (all 3 `svc.cli.*`, both `svc.herd.*`,
+     `valid.selfrestart.example`, `docs.reconcile.all`)
+   - **ds pro (9):** unchanged — lockfile, launch-meta-mutex, health.probes,
+     io.registry, owner-lock, status-views, shutdown-health-agg, io.enforcement,
+     handle.cas-api
+4. **Items 1-3 of Joe's todo list (Kimi comms, skill sync, tunnel/rendezvous) are
+   DEFERRED, not cancelled.** The GitHub plugin sidesteps all three for now — comms
+   via GitHub, skills passed around via GitHub, and more robust comm tooling can be
+   bounced over GitHub if needed. Joe still wants them built properly later. Do not
+   start them; hearthphoenix comes first.
+
+**Why hearthphoenix is the priority (Joe, 2026-07-27):** he wants to register services
+with daemons that manage services *and themselves* dynamically, eliminating "is this
+already present at some other location? does it need upkeep before it's usable?" —
+questions that currently multiply across the quite-many daemons in code-combo-home.
+This cycle answers exactly that: `fleet.launch-meta-mutex` (mutex +
+reconcile-on-connect + meta.json registration) and `fleet.status-views` for "already
+running?", the `health` chunk for upkeep, `bootstrap`+`lifecycle` for self-management
+without orphaning, `herd`+`cli` for driving it. Finishing this is a substantial
+milestone, and it is nearly complete already.
+
+## Superseded Open Decisions (kept for context; all resolved above)
 
 1. **Comm channel to Kimi swarm.** Joe wants work orders shipped as aimpack
    containers to Kimi on Moonshot (Linux cloud containers, real network egress), plus
@@ -157,10 +201,61 @@ Worker observability — never fire-and-forget, one worker per work order:
   before re-dispatching; suspect the contract before the worker. Never fix a
   worker's job yourself.
 
+## Context-wash yield (5 passes, 2026-07-27) — open items not covered above
+
+The structured version of this whole session is `session-2026-07-27.wno` (winnow
+delta log, same directory). Fold it with
+`python3 ../winnow/fold.py session-2026-07-27.wno --snapshot` for the semantic
+graph, or `--digest` for a tiered context window. **Division of authority: this
+prose file is authoritative for instructions-to-next-session; the .wno is
+authoritative for the semantic graph of what happened.** Neither mirrors the other.
+
+Resolved during the wash:
+
+- **pisces fast-forward is safe** — its own suite passes 186/1 skipped. (Run it as
+  `python3 -m pytest test_*.py` from the pisces root; a bare `pytest` there hits 16
+  collection errors in stale `build-phase2-output/`.)
+- Only `winnow` and `dragonglass` were ever unregistered repos; the parent's other
+  36 untracked entries are loose notes, not projects.
+- `~/.claude` is a git repo and its doctrine edits are now committed (`dc60295`).
+
+Still open:
+
+- **`design/fleet-build-graph.html`** is now in-repo, but the **published artifact
+  still shows the superseded 9/9/8 allocation** — republish it against the
+  5-Claude / 12-K3 / 9-ds split. URL:
+  claude.ai/code/artifact/4e66c78e-e3aa-4925-9fd8-7387f391a237
+- **Should mode be `enforced` rather than `validated`?** Raised, never answered.
+  There is no CI in this repo and 21 of 26 tasks go to workers whose only
+  verification is their own self-report. The cheap mitigation is the executor
+  independently running pytest after each task rather than trusting the report.
+- **`pyproject.toml` declares no minimum pisces version**, so nothing records which
+  pisces commit the s-expr layer needs; `_require_pisces()` reports "not installed"
+  when the real condition is "too old".
+- **Active crons may be mutating repos.** `freshen.sh` has committed a regenerated
+  index 163 times since 2026-06-09 without pushing, and `.mimocode/` here holds a
+  `.cron-lock` and `scheduled_tasks.json` that were never examined. Assume something
+  may commit underneath you.
+- **The vendored-clone marking is not durable.** `bitnet`, `claude-to-sqlite` and
+  `kimi-cli` had `origin` renamed to `upstream`, but they are registered submodules
+  and `.gitmodules` still holds the upstream URLs — a `submodule update --init` or
+  fresh clone can recreate `origin`. `tools/repo_sync_audit.py` survives this via its
+  owner-check backstop, but the rename alone will not.
+- Parent repo: 5 drifted submodule pointers uncommitted; `f0fa82d` and `bc5da27`
+  unpushed, sitting behind 163 auto-index commits.
+- `adversarial-loop`: gitlink dropped (that was what broke submodule tooling
+  repo-wide), now an untracked dir with no remote. **Joe explicitly deferred it —
+  "undecided, I don't care about it right now." Do not register or push it.**
+- ~30 stale draft PRs across repos from two fleet-wide cloud runs (2026-06-12,
+  2026-07-01), all the same "curate design docs" job. Undecided.
+
 ## Do not repeat
 
-- Do not `init` the DAG state yet (`cbtdag-cli.py init`) — no worker has run, and
-  Open Decisions 1–3 may change dispatch. State is currently NOT INITIALIZED.
+- **DAG state is NOT INITIALIZED — initializing it is now your first step**, not
+  something to avoid. Run `python3 ~/.claude/skills/cbtdag/references/cbtdag-cli.py
+  -d design/fleet-integration-cycle-dag.json init --mode hybrid`, then
+  `parallel-ready` to get wave 1. (The earlier version of this handoff said to hold
+  off; that was superseded by the 2026-07-27 decisions above.)
 - The cbtdag CLI is **missing** commands `executor.md` assumes: `task-contracts`,
   `task-stubs`, `chunk-status`, and any stub generation. Working: `contract-hash`,
   `replay-report`, `contracts`, `contract`, `chunks`, `chunk`, `chunk-ready`,

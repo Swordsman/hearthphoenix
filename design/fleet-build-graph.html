@@ -1,0 +1,389 @@
+<title>Fleet Integration Cycle — Build Graph</title>
+
+<style>
+  :root {
+    --ink: #0e1519;
+    --paper: #f4f7f8;
+    --surface: #ffffff;
+    --slate: #5c6f7a;
+    --teal: #0d7373;
+    --amber: #a06305;
+    --line: #cfdae0;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink: #dde7eb;
+      --paper: #0c1216;
+      --surface: #121b21;
+      --slate: #8ba2ad;
+      --teal: #3fb5b0;
+      --amber: #d99a3c;
+      --line: #24333c;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ink: #dde7eb;
+    --paper: #0c1216;
+    --surface: #121b21;
+    --slate: #8ba2ad;
+    --teal: #3fb5b0;
+    --amber: #d99a3c;
+    --line: #24333c;
+  }
+  :root[data-theme="light"] {
+    --ink: #0e1519;
+    --paper: #f4f7f8;
+    --surface: #ffffff;
+    --slate: #5c6f7a;
+    --teal: #0d7373;
+    --amber: #a06305;
+    --line: #cfdae0;
+  }
+
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.6;
+    margin: 0;
+    padding: 3rem 1.5rem 6rem;
+  }
+  .wrap {
+    max-width: 78rem;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2.5rem;
+  }
+  .prose { max-width: 42rem; display: flex; flex-direction: column; gap: 1rem; }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--teal);
+    margin: 0;
+  }
+  h1 {
+    font-family: var(--mono);
+    font-size: clamp(1.5rem, 3.4vw, 2.25rem);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    text-wrap: balance;
+    margin: 0;
+  }
+  h2 {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--slate);
+    font-weight: 600;
+    margin: 0 0 0.75rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--line);
+  }
+  p { margin: 0; }
+  .lede { font-size: 1.075rem; color: var(--ink); }
+  .muted { color: var(--slate); font-size: 0.925rem; }
+  code {
+    font-family: var(--mono);
+    font-size: 0.875em;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    padding: 0.05em 0.3em;
+  }
+
+  .facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+    gap: 1px;
+    background: var(--line);
+    border: 1px solid var(--line);
+  }
+  .fact { background: var(--surface); padding: 0.9rem 1rem; }
+  .fact dt {
+    font-family: var(--mono);
+    font-size: 0.65rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--slate);
+    margin: 0 0 0.3rem;
+  }
+  .fact dd {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 1.35rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+  .fact dd span { font-size: 0.8rem; color: var(--slate); }
+
+  .diagram {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    padding: 1.25rem;
+    overflow-x: auto;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.25rem;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.04em;
+    color: var(--slate);
+    margin-top: 1rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--line);
+  }
+  .legend span { display: flex; align-items: center; gap: 0.45rem; }
+  .rule { width: 1.75rem; height: 0; border-top: 2px solid var(--slate); }
+  .rule.dashed { border-top-style: dashed; }
+  .swatch { width: 0.85rem; height: 0.85rem; border: 2px solid var(--amber); }
+
+  .tablewrap { overflow-x: auto; border: 1px solid var(--line); background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--line); }
+  th {
+    font-family: var(--mono);
+    font-size: 0.65rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--slate);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.n { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .task { font-family: var(--mono); font-size: 0.82rem; }
+  .who {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .who.claude { color: var(--amber); }
+  .who.ds { color: var(--teal); }
+  .who.kimi { color: var(--slate); }
+
+  .flag {
+    border-left: 3px solid var(--amber);
+    background: var(--surface);
+    padding: 1rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+  .flag h3 {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    letter-spacing: 0.08em;
+    margin: 0;
+    color: var(--amber);
+  }
+  .flag.resolved { border-left-color: var(--teal); }
+  .flag.resolved h3 { color: var(--teal); }
+  .flag p { font-size: 0.925rem; }
+  ul { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.925rem; }
+</style>
+
+<div class="wrap">
+
+  <header class="prose">
+    <p class="eyebrow">cbtdag v2.0 · epic fleet-integration-cycle</p>
+    <h1>Fleet Integration Cycle</h1>
+    <p class="lede">Policy/mechanism split, health-driven restart, unified CLI, and per-adapter I/O contracts — the build graph for HearthPhoenix's next cycle.</p>
+    <p class="muted">Derived from <code>design/fleet-integration-cycle-dag.json</code>, reconciled against design spec <code>b39a342</code> after 16 wash passes. Waves are set by internal contracts only; all 25 boundary contracts are frozen, so consumers build against stubs instead of waiting.</p>
+  </header>
+
+  <dl class="facts">
+    <div class="fact"><dt>Tasks</dt><dd>26</dd></div>
+    <div class="fact"><dt>Contracts</dt><dd>43 <span>/ 25 boundary</span></dd></div>
+    <div class="fact"><dt>Frozen boundaries</dt><dd>25 <span>/ 25</span></dd></div>
+    <div class="fact"><dt>Chunks</dt><dd>10</dd></div>
+    <div class="fact"><dt>Waves</dt><dd>5</dd></div>
+    <div class="fact"><dt>Replay hits</dt><dd>0 <span>/ 43</span></dd></div>
+  </dl>
+
+  <section>
+    <h2>Dependency graph</h2>
+    <div class="diagram">
+<pre class="mermaid">
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"ui-monospace, Menlo, monospace","fontSize":"12px","primaryColor":"#eef3f5","primaryTextColor":"#16232a","primaryBorderColor":"#93a8b3","lineColor":"#7d95a1","clusterBkg":"#f8fafb","clusterBorder":"#b9c8d0","edgeLabelBackground":"#ffffff"}, "flowchart":{"nodeSpacing":26,"rankSpacing":58}}%%
+flowchart LR
+  subgraph bootstrap["Bootstrap mechanism"]
+    mech_bootstrap_state_generation["bootstrap.state-generation<br/>W1 · M"]
+    mech_bootstrap_pgroup_signals["bootstrap.pgroup-signals<br/>W2 · L"]
+    mech_bootstrap_respawn_fifo_env["bootstrap.respawn-fifo-env<br/>W3 · L"]
+    mech_handle_cas_api["handle.cas-api<br/>W4 · M"]
+  end
+  subgraph lifecycle["BootstrapLifecycle + proxy + lockfile"]
+    mech_lifecycle_proxy["lifecycle.proxy<br/>W1 · L"]
+    mech_lifecycle_lockfile["lifecycle.lockfile<br/>W1 · S"]
+    mech_lifecycle_owner_lock["lifecycle.owner-lock<br/>W2 · S"]
+    mech_lifecycle_adoption["lifecycle.adoption<br/>W3 · L"]
+  end
+  subgraph fleet["FleetManager extensions"]
+    svc_fleet_launch_meta_mutex["fleet.launch-meta-mutex<br/>W1 · M"]
+    svc_fleet_status_views["fleet.status-views<br/>W2 · M"]
+    svc_fleet_shutdown_health_agg["fleet.shutdown-health-agg<br/>W2 · M"]
+  end
+  subgraph health["Fleet health loop"]
+    svc_health_probes["health.probes<br/>W1 · M"]
+    svc_health_core["health.core<br/>W2 · L"]
+    svc_health_policy["health.policy<br/>W3 · L"]
+  end
+  subgraph cli["Unified CLI"]
+    svc_cli_entry_dispatcher["cli.entry-dispatcher<br/>W1 · S"]
+    svc_cli_subcommands_fleet["cli.subcommands-fleet<br/>W2 · M"]
+    svc_cli_subcommands_mcp_herd["cli.subcommands-mcp-herd<br/>W2 · S"]
+  end
+  subgraph herd["Herd MCP additions"]
+    svc_herd_method_schemas["herd.method-schemas<br/>W1 · S"]
+    svc_herd_server["herd.server<br/>W2 · S"]
+  end
+  subgraph io_contracts["Adaptive-translation I/O contracts"]
+    xlate_io_registry["io.registry<br/>W1 · S"]
+    xlate_io_enforcement["io.enforcement<br/>W2 · M"]
+  end
+  subgraph self_restart["Self-restart example + e2e"]
+    valid_selfrestart_example["selfrestart.example<br/>W1 · S"]
+    valid_selfrestart_e2e["selfrestart.e2e<br/>W2 · M"]
+  end
+  subgraph integration["Cross-cutting integration suite"]
+    valid_integration_deathmatrix["integration.deathmatrix<br/>W4 · L"]
+    valid_integration_invariants["integration.invariants<br/>W5 · M"]
+  end
+  subgraph docs["Docs reconciliation"]
+    docs_reconcile_all["reconcile.all<br/>W4 · M"]
+  end
+
+  mech_bootstrap_state_generation --> mech_bootstrap_pgroup_signals
+  mech_bootstrap_state_generation --> mech_bootstrap_respawn_fifo_env
+  mech_bootstrap_pgroup_signals --> mech_bootstrap_respawn_fifo_env
+  mech_bootstrap_state_generation --> mech_handle_cas_api
+  mech_bootstrap_respawn_fifo_env --> mech_handle_cas_api
+  mech_lifecycle_lockfile --> mech_lifecycle_owner_lock
+  mech_lifecycle_lockfile -.-> svc_health_core
+  mech_lifecycle_proxy --> mech_lifecycle_adoption
+  mech_lifecycle_owner_lock --> mech_lifecycle_adoption
+  svc_fleet_launch_meta_mutex --> svc_fleet_status_views
+  svc_fleet_launch_meta_mutex --> svc_fleet_shutdown_health_agg
+  svc_health_probes --> svc_health_core
+  svc_health_core --> svc_health_policy
+  svc_cli_entry_dispatcher --> svc_cli_subcommands_fleet
+  svc_cli_entry_dispatcher --> svc_cli_subcommands_mcp_herd
+  svc_herd_method_schemas --> svc_herd_server
+  xlate_io_registry --> xlate_io_enforcement
+  valid_selfrestart_example --> valid_selfrestart_e2e
+  valid_integration_deathmatrix --> valid_integration_invariants
+  mech_bootstrap_state_generation -.-> mech_lifecycle_proxy
+  mech_bootstrap_respawn_fifo_env -.-> mech_lifecycle_proxy
+  mech_handle_cas_api -.-> mech_lifecycle_adoption
+  mech_bootstrap_state_generation -.-> svc_health_core
+  mech_handle_cas_api -.-> svc_health_policy
+  svc_fleet_launch_meta_mutex -.-> svc_health_core
+  svc_health_core -.-> svc_fleet_status_views
+  svc_health_core -.-> svc_fleet_shutdown_health_agg
+  mech_bootstrap_state_generation -.-> svc_fleet_status_views
+  svc_fleet_status_views -.-> svc_herd_method_schemas
+  svc_fleet_shutdown_health_agg -.-> svc_herd_method_schemas
+  svc_herd_server -.-> svc_cli_subcommands_mcp_herd
+  svc_fleet_launch_meta_mutex -.-> svc_cli_subcommands_fleet
+  svc_fleet_status_views -.-> svc_cli_subcommands_fleet
+  svc_fleet_shutdown_health_agg -.-> svc_cli_subcommands_fleet
+  svc_health_core -.-> svc_cli_subcommands_fleet
+  mech_lifecycle_adoption -.-> valid_integration_deathmatrix
+  mech_bootstrap_respawn_fifo_env -.-> valid_integration_deathmatrix
+  mech_lifecycle_adoption -.-> valid_integration_invariants
+  mech_bootstrap_respawn_fifo_env -.-> valid_integration_invariants
+  mech_bootstrap_respawn_fifo_env -.-> valid_selfrestart_example
+  mech_lifecycle_adoption -.-> docs_reconcile_all
+  svc_cli_subcommands_fleet -.-> docs_reconcile_all
+  xlate_io_enforcement -.-> docs_reconcile_all
+
+  class mech_bootstrap_state_generation crit
+  class mech_bootstrap_pgroup_signals crit
+  class mech_bootstrap_respawn_fifo_env crit
+  class valid_integration_deathmatrix crit
+  class valid_integration_invariants crit
+  class docs_reconcile_all crit
+  classDef crit stroke-width:3px,stroke:#a06305
+</pre>
+      <div class="legend">
+        <span><i class="rule"></i> internal contract — sequences tasks, blocks</span>
+        <span><i class="rule dashed"></i> boundary contract — frozen, builds in parallel via stub</span>
+        <span><i class="swatch"></i> critical path</span>
+        <span>W# = wave · S/M/L = relative size</span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Waves and worker allocation</h2>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr><th>Wave</th><th>Task</th><th>Chunk</th><th>Size</th><th>Worker</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="n">1</td><td class="task">bootstrap.state-generation</td><td>bootstrap</td><td class="n">M</td><td class="who claude">Claude</td></tr>
+          <tr><td class="n">1</td><td class="task">lifecycle.proxy</td><td>lifecycle</td><td class="n">L</td><td class="who claude">Claude</td></tr>
+          <tr><td class="n">1</td><td class="task">lifecycle.lockfile</td><td>lifecycle</td><td class="n">S</td><td class="who ds">ds pro</td></tr>
+          <tr><td class="n">1</td><td class="task">fleet.launch-meta-mutex</td><td>fleet</td><td class="n">M</td><td class="who ds">ds pro</td></tr>
+          <tr><td class="n">1</td><td class="task">health.probes</td><td>health</td><td class="n">M</td><td class="who ds">ds pro</td></tr>
+          <tr><td class="n">1</td><td class="task">io.registry</td><td>io-contracts</td><td class="n">S</td><td class="who ds">ds pro</td></tr>
+          <tr><td class="n">1</td><td class="task">cli.entry-dispatcher</td><td>cli</td><td class="n">S</td><td class="who kimi">kimi</td></tr>
+          <tr><td class="n">1</td><td class="task">herd.method-schemas</td><td>herd</td><td class="n">S</td><td class="who kimi">kimi</td></tr>
+          <tr><td class="n">1</td><td class="task">selfrestart.example</td><td>self-restart</td><td class="n">S</td><td class="who kimi">kimi</td></tr>
+
+          <tr><td class="n">2</td><td class="task">bootstrap.pgroup-signals</td><td>bootstrap</td><td class="n">L</td><td class="who claude">Claude</td></tr>
+          <tr><td class="n">2</td><td class="task">selfrestart.e2e</td><td>self-restart</td><td class="n">M</td><td class="who claude">Claude</td></tr>
+          <tr><td class="n">2</td><td class="task">health.core</td><td>health</td><td class="n">L</td><td class="who claude">Claude</td></tr>
+          <tr><td class="n">2</td><td class="task">lifecycle.owner-lock</td><td>lifecycle</td><td class="n">S</td><td class="who ds">ds pro</td></tr>
+          <tr><td class="n">2</td><td class="task">fleet.status-views</td><td>fleet</td><td class="n">M</td><td class="who ds">ds pro</td></tr>
+          <tr><td class="n">2</td><td class="task">fleet.shutdown-health-agg</td><td>fleet</td><td class="n">M</td><td class="who ds">ds pro</td></tr>
+          <tr><td class="n">2</td><td class="task">io.enforcement</td><td>io-contracts</td><td class="n">M</td><td class="who ds">ds pro</td></tr>
+          <tr><td class="n">2</td><td class="task">cli.subcommands-fleet</td><td>cli</td><td class="n">M</td><td class="who kimi">kimi</td></tr>
+          <tr><td class="n">2</td><td class="task">cli.subcommands-mcp-herd</td><td>cli</td><td class="n">S</td><td class="who kimi">kimi</td></tr>
+          <tr><td class="n">2</td><td class="task">herd.server</td><td>herd</td><td class="n">S</td><td class="who kimi">kimi</td></tr>
+
+          <tr><td class="n">3</td><td class="task">bootstrap.respawn-fifo-env</td><td>bootstrap</td><td class="n">L</td><td class="who claude">Claude</td></tr>
+          <tr><td class="n">3</td><td class="task">lifecycle.adoption</td><td>lifecycle</td><td class="n">L</td><td class="who claude">Claude</td></tr>
+          <tr><td class="n">3</td><td class="task">health.policy</td><td>health</td><td class="n">L</td><td class="who claude">Claude</td></tr>
+
+          <tr><td class="n">4</td><td class="task">integration.deathmatrix</td><td>integration</td><td class="n">L</td><td class="who claude">Claude</td></tr>
+          <tr><td class="n">4</td><td class="task">handle.cas-api</td><td>bootstrap</td><td class="n">M</td><td class="who ds">ds pro</td></tr>
+          <tr><td class="n">4</td><td class="task">reconcile.all</td><td>docs</td><td class="n">M</td><td class="who kimi">kimi</td></tr>
+
+          <tr><td class="n">5</td><td class="task">integration.invariants</td><td>integration</td><td class="n">M</td><td class="who claude">Claude</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="margin-top:0.85rem">Allocation principle: Claude takes anything where plausible-looking wrong code still passes tests — races, CAS, signals, process groups. <code>reconcile.all</code> is listed in wave 4 because its providers finish by wave 3, but it should run last, after integration verification, so it reconciles against reality.</p>
+  </section>
+
+  <section>
+    <h2>Read before dispatch</h2>
+    <div class="flag resolved">
+      <h3>Baseline green — 292 passed</h3>
+      <p>Recorded here because the first diagnosis was wrong and the correction is the useful part.</p>
+      <p>The suite initially reported <strong>16 failed, 276 passed</strong>, all in <code>test_sexpr_transform.py</code> / <code>test_sexpr_stdlib.py</code>, failing on an import of <code>IOConfig</code> from <code>pisces.eval</code>. I concluded the s-expr layer had been written against a hallucinated pisces API, citing <code>git log -S IOConfig</code> returning zero commits.</p>
+      <p><strong>That was wrong.</strong> The search ran against a local pisces checkout that was 16 commits behind origin. <code>IOConfig</code>, <code>io_config=</code>, and <code>builtin_allowlist=</code> all exist upstream — pisces even carries a commit (<code>a166a86</code>) documenting exactly those three. Fast-forwarding pisces made all 16 tests pass with zero changes to hearthphoenix. The original code was correct, written in a cloud session whose pisces clone was current.</p>
+      <ul>
+        <li><strong>Retracted with it:</strong> the claim that the least-privilege story was fiction. The builtin allowlist and <code>IOConfig</code> sandbox are real; stages 2–3 of adaptive translation appear sound.</li>
+        <li><strong>Root cause:</strong> code-combo-home siblings are pip <em>editable</em> installs, so a dependency's git checkout state is runtime state. A stale sibling throws ImportErrors that read exactly like bugs in the consuming repo.</li>
+        <li><strong>Categorical fix:</strong> fetch the repo the <em>evidence</em> comes from, not just the one you're working in. Absence-of-evidence claims from git are the highest-risk kind — a stale checkout manufactures false absence indistinguishable from proof.</li>
+        <li><strong>Residue, still open:</strong> <code>pyproject.toml</code> records no minimum pisces version, so nothing declares which pisces commit the s-expr layer needs, and <code>_require_pisces()</code> reports "not installed" when the real condition is "too old".</li>
+      </ul>
+    </div>
+  </section>
+
+</div>

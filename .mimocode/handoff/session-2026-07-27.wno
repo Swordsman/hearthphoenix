@@ -1,0 +1,287 @@
+; winnow extraction — hearthphoenix session 2026-07-26/27
+; cbtdag pre-dispatch checkpoint + code-combo-home repo congruence audit
+; Δ1-Δ6 initial extraction; Δ7+ appended from context-wash passes.
+
+(meta :winnow-version "0.2" :semantic-rep "registry-v0.1")
+
+; ── Δ1  orientation: what was ready to build ───────────────────────────────
+(delta :turn 4
+  (term cbtdag :gloss "contract-based task DAG; frozen interface contracts enable parallel builds")
+  (term fleet-integration-cycle :gloss "the epic: policy/mechanism split, health-driven restart, unified CLI, I/O contracts")
+  (term boundary-contract :gloss "cross-chunk contract; frozen means consumers build in parallel without waiting")
+  (term work-order :gloss "self-contained per-task markdown brief; the only thing a worker receives")
+  (term replay-archive :gloss "cache of fulfilled contracts keyed by semantic hash")
+  (add (artifact r1 "design/fleet-integration-cycle-dag.json" :by assistant :src t4))
+  (add (claim c1 (has fleet-integration-cycle 26-tasks-10-chunks-43-contracts)
+       :by assistant :src t4))
+  (add (claim c2 (frozen boundary-contract all-25-with-2-fixtures)
+       :by assistant :src t6))
+  (add (claim c3 (empty replay-archive) :by assistant :src t6)) ; 0/43 hits
+  (add (claim c4 (blocks internal-contract wave-ordering)
+       :by assistant :src t6))
+  (add (edge (supports c2 c4)))
+  (add (claim c5 (reconciled fleet-integration-cycle spec-b39a342)
+       :by assistant :src t4))
+  (add (constraint k1 (requires fleet-integration-cycle stdlib-only)
+       :strength hard :by user :src t4))
+  (add (constraint k2 (targets fleet-integration-cycle linux)
+       :strength hard :by assistant :src t4)))
+
+; ── Δ2  the false diagnosis and its correction ─────────────────────────────
+(delta :turn 14
+  (term editable-install :gloss "pip install -e; imports bind to a sibling working tree, not a pinned version")
+  (add (claim c6 (causes hallucinated-pisces-api sexpr-test-failures)
+       :status retracted :by assistant :src t12))
+  (add (claim c7 (causes stale-pisces-checkout sexpr-test-failures)
+       :conf 1.0 :by user :src t14))
+  (add (edge (supersedes c7 c6)))
+  (add (edge (contradicts c7 c6)))
+  (add (claim c8 (behind local-pisces 16-commits) :by assistant :src t14))
+  (add (edge (supports c8 c7)))
+  (add (claim c9 (makes editable-install checkout-state-runtime-state)
+       :by assistant :src t15))
+  (add (edge (motivates c9 c7)))
+  (add (claim c10 (passes hearthphoenix-suite 292-tests) :by assistant :src t16))
+  (add (edge (supports c10 c7)))
+  (add (constraint k3 (requires git-history-claim fetch-first)
+       :strength hard :by user :src t15))
+  (add (constraint k4 (forbids diagnosis hallucination-as-root-cause)
+       :strength hard :by user :src t18))
+  (add (edge (motivates c6 k4)))
+  (add (edge (motivates c7 k3))))
+
+; ── Δ3  doctrine deployed to disk ──────────────────────────────────────────
+(delta :turn 20
+  (add (artifact r2 "~/.claude/CLAUDE.md" :by assistant :src t18))
+  (add (artifact r3 "code-combo-home/CLAUDE.md" :by assistant :src t26))
+  (add (action a1 (write git-state-discipline-section) :status done :by assistant :src t15))
+  (add (action a2 (write hallucinations-have-causes-section) :status done :by assistant :src t18))
+  (add (edge (about a1 r2)))
+  (add (edge (about a2 r2)))
+  (add (claim c11 (scoped project-memory hearthphoenix-only)
+       :by user :src t26))
+  (add (decision d1 (relocate workspace-facts code-combo-home-claude-md)
+       :status frozen :by user :src t26))
+  (add (edge (motivates c11 d1))))
+
+; ── Δ4  repo congruence audit ──────────────────────────────────────────────
+(delta :turn 24
+  (term vendored-clone :gloss "borrowed upstream repo; origin is not github.com/Swordsman/*")
+  (term gitlink :gloss "mode-160000 index entry recording a submodule's pinned commit")
+  (add (artifact r4 "code-combo-home/tools/repo_sync_audit.py" :by assistant :src t24))
+  (add (claim c12 (in-sync our-repos 63-of-86) :by assistant :src t24))
+  (add (constraint k5 (defines ours origin-swordsman) :strength hard :by user :src t25))
+  (add (claim c13 (normal vendored-clone being-behind) :by user :src t25))
+  (add (edge (supports c13 k5)))
+  (add (decision d2 (mark vendored-clone origin-to-upstream)
+       :status frozen :by user :src t25))
+  (add (edge (answers d2 q1)))
+  (add (question q1 (prevent vendored-clone false-drift-reports) :status answered :by user :src t25))
+  (add (decision d3 (exempt mcp-pair origin-rename)
+       :status frozen :by user :src t25)) ; contain our own dev work
+  (add (edge (refines d3 d2)))
+  (add (claim c14 (breaks orphaned-gitlink submodule-tooling-repo-wide)
+       :by assistant :src t24))
+  (add (claim c15 (noise parent-163-unpushed auto-index-regeneration)
+       :by assistant :src t24))
+  (add (claim c16 (stale draft-prs two-fleet-wide-cloud-runs)
+       :by assistant :src t24)) ; 2026-06-12 and 2026-07-01
+  (add (question q2 (dispose draft-prs) :status open :by assistant :src t24))
+  (add (action a3 (fix freshen-sh-commits-without-push) :status todo :by assistant :src t24))
+  (add (edge (motivates c15 a3))))
+
+; ── Δ5  new projects brought into the system ───────────────────────────────
+(delta :turn 30
+  (add (claim c17 (unregistered winnow parent-repo) :by assistant :src t29))
+  (add (claim c18 (unregistered dragonglass parent-repo) :by assistant :src t29))
+  (add (claim c19 (local-only dragonglass no-remote) :status corrected :by assistant :src t29))
+  (add (decision d4 (register winnow-and-dragonglass as-submodules)
+       :status frozen :by user :src t30))
+  (add (action a4 (create-and-push dragonglass-github-private) :status done :by assistant :src t30))
+  (add (action a5 (drop orphaned-gitlink-adversarial-loop) :status done :by assistant :src t30))
+  (add (edge (depends d4 a5)))
+  (add (claim c20 (consistent gitlinks-83 declared-83) :by assistant :src t30))
+  (add (edge (supports c20 a5)))
+  (add (question q3 (dispose adversarial-loop) :status open :by user :src t31))
+  (add (constraint k6 (defers adversarial-loop later) :strength soft :by user :src t31)))
+
+; ── Δ6  dispatch decisions ─────────────────────────────────────────────────
+(delta :turn 28
+  (term K3 :gloss "Kimi K3; Fable-class per user, available via moonshot web UI and kimi-code")
+  (term moonshot-swarm :gloss "Kimi cloud containers; has github plugin as of 2026-07-27")
+  (add (artifact r5 "design/.cbtdag/work-orders/" :by assistant :src t22))
+  (add (artifact r6 "tools/gen_work_orders.py" :by assistant :src t22))
+  (add (decision d5 (generate work-order programmatically) :status frozen :by assistant :src t22))
+  (add (claim c21 (enables d5 free-regeneration) :by assistant :src t22))
+  (add (edge (supports c21 d5)))
+  (add (action a6 (generate 26-work-orders) :status done :by assistant :src t22))
+  (add (decision d6 (run build continuously-no-pause-points) :status frozen :by user :src t28))
+  (add (constraint k7 (forbids executor meddling-in-running-workers)
+       :strength hard :by user :src t28))
+  (add (edge (motivates k7 d6)))
+  (add (decision d7 (route kimi-work via-github-plugin) :status frozen :by user :src t28))
+  (add (decision d8 (defer kimi-comms-skill-sync-tunnel) :status frozen :by user :src t28))
+  (add (edge (motivates d7 d8)))
+  (add (decision d9 (reallocate workers 5-claude-12-k3-9-ds) :status frozen :by user :src t28))
+  (add (claim c22 (trusted K3 solid) :by user :src t28))
+  (add (edge (motivates c22 d9)))
+  (add (claim c23 (uses moonshot-swarm github) :by user :src t28))
+  (add (constraint k8 (prioritizes hearthphoenix over-comms-infra)
+       :strength hard :by user :src t28))
+  (add (claim c24 (enables fleet-integration-cycle service-registration-with-self-managing-daemons)
+       :by user :src t28))
+  (add (edge (motivates c24 k8)))
+  (add (action a7 (init dag-state) :status todo :by assistant :src t28))
+  (add (action a8 (dispatch wave-1) :status todo :by assistant :src t28))
+  (add (edge (depends a8 a7))))
+
+; ── Δ7  context-wash pass 1 yield ──────────────────────────────────────────
+(delta :turn 33
+  (add (artifact r7 "claude.ai/code/artifact/4e66c78e-e3aa-4925-9fd8-7387f391a237"
+       :by assistant :src t20))
+  (add (claim c25 (carries r7 superseded-allocation-9-9-8) :by assistant :src t33))
+  (add (edge (contradicts c25 d9)))
+  (add (action a9 (republish r7 with-current-allocation) :status todo :by assistant :src t33))
+  (add (edge (answers a9 q4)))
+  (add (question q4 (reconcile r7 d9) :status open :by assistant :src t33))
+  (add (artifact r8 ".mimocode/handoff/session-2026-07-26-cbtdag-checkpoint.md"
+       :by assistant :src t22))
+  (add (claim c26 (reads-as-live superseded-open-decisions-section) :by assistant :src t33))
+  (add (edge (about c26 r8)))
+  (add (action a10 (rewrite superseded-section-as-resolved) :status todo :by assistant :src t33))
+  (add (claim c27 (uncommitted handoff-decisions-edits) :by assistant :src t33))
+  (add (action a11 (commit-and-push hearthphoenix-handoff) :status todo :by assistant :src t33))
+  (add (edge (motivates c27 a11)))
+  (add (claim c28 (uncommitted parent-five-drifted-submodule-pointers) :by assistant :src t33))
+  (add (claim c29 (unpushed parent-registration-and-claudemd-commits) :by assistant :src t33))
+  (add (action a12 (push parent-repo) :status blocked :by assistant :src t33))
+  (add (edge (depends a12 q5)))
+  (add (question q5 (resolve parent-163-auto-index-commits) :status open :by assistant :src t33))
+  (add (edge (about q5 c15)))
+  (add (claim c30 (mismatched handoff-filename-date session-content-date) :by assistant :src t33))
+  (add (claim c31 (stale session-flush-2026-07-22-fetch-warning) :by assistant :src t33))
+  (add (claim c32 (duplicated winnow-cbtdag-subdir top-level-cbtdag-submodule)
+       :conf 0.4 :by assistant :src t33))
+  (add (question q6 (version-controlled dot-claude-dir) :status open :by assistant :src t33)))
+
+; ── Δ8  context-wash pass 2 yield ──────────────────────────────────────────
+(delta :turn 34
+  ; CONFLICT, adjudicated: two records of one session. Settled -- prose handoff is
+  ; authoritative for instructions-to-next-session; this .wno is authoritative for
+  ; the semantic graph of what happened. Neither is a mirror of the other.
+  (add (claim c33 (describe r8-and-this-wno same-session) :by assistant :src t34))
+  (add (decision d10 (split authority prose-instructions-vs-wno-graph)
+       :status frozen :by assistant :src t34))
+  (add (edge (answers d10 q7)))
+  (add (question q7 (adjudicate handoff-source-of-truth) :status answered :by assistant :src t34))
+
+  ; scratchpad is session-scoped: anything left there dies at the flip
+  (add (claim c34 (ephemeral scratchpad-dir) :by assistant :src t34))
+  (add (claim c35 (located artifact-html-source scratchpad-only) :by assistant :src t34))
+  (add (edge (motivates c34 c35)))
+  (add (action a13 (move fleet-build-graph-html into-repo) :status todo :by assistant :src t34))
+  (add (edge (answers a13 q4)))
+
+  ; unanswered design question raised by assistant, never resolved by user
+  (add (claim c36 (absent hearthphoenix continuous-integration) :by assistant :src t34))
+  (add (claim c37 (self-reported worker-test-results only-verification) :by assistant :src t34))
+  (add (edge (supports c36 c37)))
+  (add (question q8 (escalate build-mode validated-to-enforced) :status open :by assistant :src t34))
+  (add (edge (motivates c37 q8)))
+  (add (edge (about q8 d6)))
+
+  ; genuine residue from the retracted pisces diagnosis
+  (add (claim c38 (records-no-minimum pyproject pisces-version) :by assistant :src t34))
+  (add (edge (about c38 c7)))
+  (add (action a14 (declare pisces-minimum-version) :status todo :by assistant :src t34))
+
+  (add (claim c39 (uncommitted this-wno-file) :by assistant :src t34))
+  (add (edge (motivates c39 a11)))
+  (add (claim c40 (hardcodes repo-sync-audit root-path) :conf 0.8 :by assistant :src t34))
+  (add (claim c41 (unverified handoff-coherence-after-interrupted-edit)
+       :conf 0.6 :by assistant :src t34)))
+
+; ── Δ9  context-wash pass 3 yield ──────────────────────────────────────────
+(delta :turn 35
+  ; HIGHEST-VALUE ITEM THIS PASS: pisces is THE core substrate and is editable-
+  ; installed into every consumer. It was fast-forwarded 16 commits today and its
+  ; OWN suite was never run; only hearthphoenix's was. Every other consumer of
+  ; pisces is now running untested-against code.
+  (add (claim c42 (fast-forwarded pisces 16-commits-untested) :by assistant :src t35))
+  (add (edge (depends c42 c9)))
+  (add (action a15 (run pisces-own-test-suite) :status todo :by assistant :src t35))
+  (add (action a16 (identify pisces-consumers-affected-by-fast-forward)
+       :status todo :by assistant :src t35))
+  (add (edge (motivates c42 a15)))
+  (add (edge (motivates c9 a16)))
+  (add (constraint k9 (treats pisces core-substrate) :strength hard :by user :src t1))
+  (add (edge (motivates k9 a15)))
+
+  ; automation may still be mutating repos during and after the flip
+  (add (claim c43 (contains dot-mimocode cron-lock-and-scheduled-tasks)
+       :by assistant :src t35))
+  (add (claim c44 (unverified freshen-sh-cron-mechanism) :conf 0.7 :by assistant :src t35))
+  (add (edge (about c44 c15)))
+  (add (question q9 (enumerate active-crons-mutating-repos) :status open :by assistant :src t35))
+  (add (edge (motivates c43 q9)))
+  (add (claim c45 (may-commit-during-flip active-cron) :conf 0.6 :by assistant :src t35))
+  (add (edge (supports c43 c45)))
+
+  ; low-confidence trivia, recorded to wash it out
+  (add (claim c46 (unexamined hearthphoenix-agent-residents) :conf 0.5 :by assistant :src t35))
+  (add (claim c47 (duplicated readme-docs readme-docs-backup) :conf 0.5 :by assistant :src t35))
+  (add (claim c48 (may-collide docs-reconcile-worker agents-md-edit-this-session)
+       :conf 0.4 :by assistant :src t35)))
+
+; ── Δ10  context-wash pass 4 yield + pass 3 resolutions ────────────────────
+(delta :turn 36
+  ; RESOLVED: pisces fast-forward is safe. 186 passed, 1 skipped.
+  (update a15 :status done)
+  (add (claim c49 (passes pisces-suite 186-passed-1-skipped) :by assistant :src t36))
+  (add (edge (contradicts c49 c42)))
+  (update c42 :status corrected :conf 1.0)
+  (add (claim c50 (breaks pisces-stale-build-output bare-pytest-at-repo-root)
+       :by assistant :src t36)) ; build-phase2-output/ -> 16 collection errors
+
+  ; DURABILITY HOLE in the origin->upstream marking
+  (add (claim c51 (registered vendored-clones as-submodules) :by assistant :src t36))
+  (add (claim c52 (retains gitmodules upstream-urls-for-vendored) :by assistant :src t36))
+  (add (claim c53 (may-recreate submodule-update vendored-origin) :conf 0.9
+       :by assistant :src t36))
+  (add (edge (supports c52 c53)))
+  (add (edge (contradicts c53 d2)))
+  (add (claim c54 (survives audit-tool-owner-check origin-restoration)
+       :by assistant :src t36))
+  (add (edge (supports c54 k5)))
+  (add (edge (answers c54 q10)))
+  (add (question q10 (survive vendored-marking fresh-clone) :status answered
+       :by assistant :src t36))
+
+  ; CLOSED: the "more unregistered projects" worry was unfounded
+  (add (claim c55 (loose-notes-not-repos parent-36-untracked) :by assistant :src t36))
+  (add (edge (contradicts c55 c17)))
+  (add (claim c56 (only-two unregistered-repos winnow-dragonglass) :by assistant :src t36))
+  (add (edge (supports c56 c55))))
+
+; ── Δ11  context-wash pass 5 yield ─────────────────────────────────────────
+(delta :turn 37
+  (update q6 :status answered)
+  (add (claim c57 (version-controlled dot-claude-dir) :by assistant :src t37))
+  (add (claim c58 (uncommitted dot-claude-doctrine-edits) :by assistant :src t37))
+  (add (edge (about c58 r2)))
+  (add (action a17 (commit-and-push dot-claude-doctrine) :status todo :by assistant :src t37))
+  (add (edge (motivates c58 a17)))
+
+  ; the wash yield is invisible to anyone reading only the prose brief
+  (add (claim c59 (omits r8 wash-yield-actions) :by assistant :src t37))
+  (add (edge (contradicts c59 d10)))
+  (add (action a18 (fold wash-yield into-prose-handoff) :status todo :by assistant :src t37))
+  (add (edge (motivates c59 a18)))
+
+  ; a workspace-scoped memory dir already existed; CLAUDE.md was not the only option
+  (add (claim c60 (exists workspace-scoped-memory-dir) :by assistant :src t37))
+  (add (edge (about c60 d1)))
+  (add (claim c61 (pre-existing workspace-memories-four) :by assistant :src t37))
+
+  (update c41 :status corrected :conf 1.0)
+  (add (claim c62 (coherent r8-after-interrupted-edit) :by assistant :src t37)))
