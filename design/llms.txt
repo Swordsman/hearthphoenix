@@ -1,0 +1,44 @@
+# HearthPhoenix
+
+> A supervisor/worker harness for updating a running Python process without downtime,
+> plus a wrapping layer for external daemons you can't modify. The core design insight
+> is that by making the worker a disposable child subprocess, "update" becomes a
+> transactional kill-old/start-new/health-check/promote-or-rollback cycle instead of
+> in-place mutation — and the same lifecycle machinery generalizes to wrapping foreign
+> daemons behind multiple simultaneous frontend protocols.
+
+## Core concepts
+
+- **Immortal supervisor, disposable worker.** The injection-based supervisor owns a
+  Transport, SnapshotManager, WorkerLifecycle, CrashLoopDetector, and health check;
+  the worker subprocess holds all business logic and never outlives an update cycle.
+- **Transactional hotswap.** Snapshot the known-good version, start the new worker,
+  health-check it, promote on pass, roll back automatically on fail. Versioned backups
+  with a `.safe` pointer.
+- **Pluggable transports.** REST, Unix socket, file heartbeat, pipe, and CLI all
+  implement one Transport ABC; `wrap_worker()` auto-detects capabilities and picks one.
+- **Contracts and guarantees.** Design-by-contract machinery (preconditions,
+  postconditions, invariants) plus a GuaranteeMatrix that reports per-operation safety
+  levels (GUARANTEED down to NOT_SUPPORTED) before you act.
+- **Interface translation / wrapping layer.** `DaemonWrapper` + `InterfaceRegistry` +
+  `TranslationEngine` expose one external daemon through HTTP, socket, CLI, and pipe
+  frontends simultaneously, translating to its single native backend protocol;
+  passthrough when protocols match. Built and tested (the wrappers subpackage).
+- **Translation as contract-gated transforms (next).** The translated path forwards a
+  canonical Message and applies a registered Message→Message transform at one seam;
+  the plan is s-expression transforms evaluated by pisces, content-address-cached, and
+  gated by the backend's inbound contract so a bad transform cannot corrupt the path.
+
+## Design documents
+
+- [DESIGN.md](DESIGN.md): current-state design — the two-layer architecture as implemented today, with pointers to the full docs.
+- [adaptive-translation-contracts-design.md](adaptive-translation-contracts-design.md): the live proposal for real protocol translation — per-adapter I/O contracts + JIT pisces s-expr transforms with a prebuilt stdlib; supersedes the wire-serialization sketch in the v2 doc (§3.3 only) and records the current implementation resume point.
+- [interface-translation-design.md](interface-translation-design.md): Draft v2 of the wrappers subpackage (DaemonWrapper, InterfaceRegistry, adapters, TranslationEngine, FileHealthMonitor); the adapter/registry/wrapper structure stands and is implemented, but its §3.3 translation mechanism is superseded by the adaptive-translation doc.
+- [mcp-transport-and-herd-manager.md](mcp-transport-and-herd-manager.md): design for an MCP transport (per-daemon MCP servers with schemas regenerated on hotswap) and a recursive "herd manager" — a HearthPhoenix instance supervising other instances with fleet-level MCP tools. Not yet built.
+
+## Archived
+
+design/.archived/ holds the generated task graph (taskdag) for the interface-translation
+build, kept as a historical record of that completed build.
+
+<!-- design-source-hash: adc95bdccc604ab4bfc5726f01c80f0d4e941a17ec2622de311d090421796afc -->
