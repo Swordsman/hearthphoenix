@@ -1,0 +1,64 @@
+# hearthphoenix
+
+> Supervisor/worker harness for Python with pluggable transports and transactional hotswap: an immortal supervisor process updates a disposable worker subprocess without downtime, health-checks the new version, and automatically rolls back to the last-known-good snapshot on failure. It also wraps external daemons you cannot modify, exposing them through multiple frontend protocols (HTTP, Unix socket, CLI, pipe) simultaneously with translation to the daemon's single native protocol.
+
+## Core design concepts
+
+**Supervision and hotswap.** The supervisor owns a pluggable Transport (REST,
+Unix socket, file heartbeat, pipe, or CLI), a SnapshotManager (immutable
+versioned backups with a `.safe` pointer), WorkerLifecycle, and a
+CrashLoopDetector. Update is transactional: validate → snapshot → stop old →
+start new → health-check → commit or rollback. A contract system
+(`WorkerContract`, `@precondition`/`@postcondition`/`@invariant`) feeds a
+per-operation GuaranteeMatrix (GUARANTEED / BEST_EFFORT / NOT_SUPPORTED /
+UNKNOWN) so callers know which operations are proven versus best-effort.
+
+**Daemon wrapping (interface translation).** A `wrappers` subpackage sits
+beside the supervisor. `DaemonWrapper` spawns and lifecycle-manages an
+unmodifiable external daemon and registers frontend `InterfaceAdapter`s
+(HTTP, socket, CLI, pipe — toggleable at runtime) against one native backend
+adapter. The `TranslationEngine` routes every request through a canonical
+`Message` dataclass (action, payload, metadata, version), avoiding N×M
+adapter pairs; when frontend and backend protocols match, a passthrough fast
+path skips structural transformation (but never the Message type boundary —
+no raw-bytes path). Heartbeat-file health is a separate `FileHealthMonitor`,
+not an adapter, because a one-way file cannot carry requests. Health policy:
+backend health is canonical, frontend health is advisory. Entry points are
+explicit: `Supervisor.wrap_worker()` vs `Supervisor.wrap_daemon()`.
+
+**Adaptive translation (current direction).** The original
+`from_message()`/`to_message()` wire round-trip for translation was
+scaffolding and has been removed; the seam is now
+`translate(message, src, backend)` applying a registered `Message → Message`
+transform (identity by default). The adaptive-translation design splits two
+concerns: per-adapter I/O contracts *validate* message shape, and transforms
+*adapt* it. Transforms are s-expressions from a prebuilt stdlib of common
+adaptations (rename-field, wrap/unwrap-envelope, coerce-types, …), evaluated
+by the pisces evaluator, compiled once and cached by content hash, and every
+transform output is contract-gated (must satisfy the backend's inbound
+contract, with a per-transform timeout) so an arbitrary s-expr cannot corrupt
+the I/O path. Build order is staged: callable seam (done) → pisces eval +
+cache → stdlib + contract gates → transform suggestion/inference last.
+
+**Conflict note:** the adaptive design supersedes
+`interface-translation-design.md` §3.3 (wire round-trip translation) and
+§6.5 (bounded-queue drop-oldest overflow) — on the synchronous request path,
+backpressure is now an admission-control *precondition* (over-capacity
+requests are rejected with an error Message), not a queue. The
+adapter/registry/wrapper structure in the older doc still stands.
+
+**MCP transport and herd manager (proposed).** MCP joins the transport
+matrix: each supervised daemon exposes an MCP server whose tool schema is
+regenerated from the worker's actual interface on every hotswap, making the
+tool surface self-extending at runtime (an agent can push a new capability
+via hotswap and immediately call it). A herd manager is a hearthphoenix
+instance that supervises other hearthphoenix instances — itself an MCP
+server with fleet-level operations (bulk lifecycle, filtered status, routed
+tool calls), recursively supervisable and hotswappable.
+
+## Design docs
+
+- [interface-translation-design.md](interface-translation-design.md): Draft v2 architecture of the `wrappers` subpackage — DaemonWrapper, InterfaceAdapter ABC, TranslationEngine, InterfaceRegistry, FileHealthMonitor, canonical Message, passthrough semantics, security/health/backpressure policies (§3.3 and §6.5 superseded by the adaptive-translation design).
+- [interface-translation-taskdag.md](interface-translation-taskdag.md): Machine-executable Task-DAG (epic, queues, tasks, edges, contracts) generated from the interface-translation design; record of the two-phase spike-then-complete build.
+- [adaptive-translation-contracts-design.md](adaptive-translation-contracts-design.md): Current proposal for the translation seam — per-adapter I/O contracts plus JIT, content-addressed s-expr (pisces) transforms with contract-gated output; includes implementation resume point and known issues.
+- [mcp-transport-and-herd-manager.md](mcp-transport-and-herd-manager.md): Proposal adding MCP as a transport with live tool-schema regeneration on hotswap, and a recursive herd manager for fleet-level daemon control.
