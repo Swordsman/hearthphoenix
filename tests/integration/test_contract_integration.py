@@ -411,11 +411,19 @@ def test_runtime_downgrade(tmp_path: Path) -> None:
 
     sup = _make_supervisor(worker_path, heartbeat, snap_dir)
     sup.start()
-    time.sleep(0.5)
 
     try:
-        st = sup.status()
-        guarantees = st["per_operation_guarantees"]
+        # Poll until the downgrade lands instead of a fixed sleep.
+        deadline = time.monotonic() + 15.0
+        while True:
+            st = sup.status()
+            guarantees = st["per_operation_guarantees"]
+            if (
+                guarantees.get("health_check") == "NOT_SUPPORTED"
+                and guarantees.get("stop") == "GUARANTEED"
+            ) or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
 
         # stop is verified → GUARANTEED
         assert guarantees["stop"] == "GUARANTEED"
