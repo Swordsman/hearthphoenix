@@ -140,7 +140,8 @@ from dataclasses import dataclass  # noqa: E402
 from typing import TYPE_CHECKING, Any  # noqa: E402
 
 from . import lockfile  # noqa: E402
-from .health import HealthCheck  # noqa: E402
+from .bootstrap_handle import BootstrapError  # noqa: E402
+from .health import CrashLoopDetector, HealthCheck  # noqa: E402
 
 if TYPE_CHECKING:
     from .fleet import FleetManager
@@ -250,6 +251,11 @@ class FleetHealthLoop:
         self._stop = threading.Event()
         self._failures: dict[str, int] = {}
         self._generations: dict[str, int] = {}
+        self._grace_until: dict[str, float] = {}
+        self._detectors: dict[str, CrashLoopDetector] = {}
+        self._degraded: set[str] = set()
+        self._caused: dict[str, int] = {}
+        self.relaunched: dict[str, BootstrapHandle] = {}
         self._lock_held = False
 
     # -- configuration ----------------------------------------------------
@@ -327,22 +333,149 @@ class FleetHealthLoop:
         return Observation(name, service_dir, meta, state, respawn, gen,
                            b_alive, d_alive, source, result)
 
-    def handle(self, obs: Observation) -> dict:
-        """Fold *obs* into counters and write health.json; returns the record.
+    # -- policy (fleet spec 4.5, spec_v1.0.0 5.2.15 F14) -------------------
 
-        Policy (threshold restarts, grace, crash loop, degraded) extends this.
+    def _detector(self, name: str) -> CrashLoopDetector:
+        det = self._detectors.get(name)
+        if det is None:
+            det = CrashLoopDetector(threshold=self.crash_threshold,
+                                    window_seconds=self.crash_window)
+            self._detectors[name] = det
+        return det
+
+    def _rearm(self, name: str) -> None:
+        self._degraded.discard(name)
+        self._detector(name).reset()
+        self._failures[name] = 0
+
+    def _record_crashes(self, name: str, n: int) -> bool:
+        """Count *n* crashes; True when the crash-loop threshold is reached."""
+        looped = False
+        for _ in range(max(n, 0)):
+            looped = self._detector(name).record_crash() or looped
+        return looped
+
+    def _degrade(self, obs: Observation, expect_generation: int,
+                 handle: BootstrapHandle | None = None) -> None:
+        """Mark degraded and send a CAS-guarded FIFO stop (F14 c)."""
+        name = obs.name
+        self._degraded.add(name)
+        logger.warning("service %s: crash loop; marking degraded", name)
+        h = handle or BootstrapHandle(obs.service_dir / "control.fifo",
+                                      obs.service_dir / STATE_FILE)
+        try:
+            h.stop(expect_generation=expect_generation, wait=False)
+        except (BootstrapError, OSError) as exc:
+            logger.warning("service %s: degraded stop not sent: %s", name, exc)
+
+    def _restart(self, obs: Observation) -> None:
+        name = obs.name
+        try:
+            BootstrapHandle(obs.service_dir / "control.fifo",
+                            obs.service_dir / STATE_FILE).restart(
+                wait=False, expect_generation=obs.generation)
+        except (BootstrapError, OSError) as exc:
+            logger.warning("service %s: restart not sent: %s", name, exc)
+            return
+        logger.info("service %s: restart issued (gen %d)", name, obs.generation)
+        self._caused[name] = obs.generation + 1
+        if self._record_crashes(name, 1):
+            self._degrade(obs, obs.generation + 1)
+
+    def _resurrect(self, obs: Observation) -> None:
+        """Kill the orphaned daemon group and relaunch from meta.json."""
+        name = obs.name
+        meta = obs.meta or {}
+        cmd = meta.get("daemon_cmd")
+        if not isinstance(cmd, list) or not cmd:
+            logger.warning("service %s: bootstrap dead, no resurrection record", name)
+            return
+        pgid = ((obs.state or {}).get("daemon") or {}).get("pgid")
+        if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1 \
+                and pgid != os.getpgrp():
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        env = meta.get("env")
+        launch_env = {**os.environ, **env} if isinstance(env, dict) else None
+        try:
+            handle = BootstrapHandle.launch(
+                [str(a) for a in cmd], obs.service_dir,
+                graceful_timeout=float(meta.get("graceful_timeout", 30.0)),
+                respawn=meta.get("respawn", "auto"), env=launch_env,
+                cwd=meta.get("cwd"))
+        except (BootstrapError, OSError, ValueError) as exc:
+            logger.warning("service %s: resurrection failed: %s", name, exc)
+            return
+        logger.warning("service %s: bootstrap dead; relaunched from meta.json", name)
+        self.relaunched[name] = handle
+        self._caused[name] = obs.generation + 1
+        if self._record_crashes(name, 1):
+            self._degrade(obs, obs.generation + 1, handle)
+
+    def _relaunch_pending(self, name: str) -> bool:
+        h = self.relaunched.get(name)
+        return h is not None and h.proc is not None and h.proc.poll() is None
+
+    def handle(self, obs: Observation) -> dict:
+        """Fold *obs* into counters, apply restart policy, write health.json.
+
+        auto mode: ``unhealthy_threshold`` consecutive failures past grace
+        -> CAS-guarded restart; dead bootstrap -> resurrection; both, plus
+        unrequested generation increases, feed the crash-loop detector,
+        which marks the service degraded and sends a CAS-guarded stop.
+        hold mode is report-only. Returns the written record.
         """
         name = obs.name
-        if self._generations.get(name) != obs.generation:
-            self._generations[name] = obs.generation
+        now = time.monotonic()
+        gen = obs.generation
+        prev = self._generations.get(name)
+        if prev is None:
+            # First observation: grace from birth; honor a persisted degraded.
+            self._grace_until[name] = now + self.grace
             self._failures[name] = 0
+            old = read_health(obs.service_dir)
+            if old and old.get("status") == "degraded":
+                if old.get("generation") == gen:
+                    self._degraded.add(name)
+        elif prev != gen:
+            self._grace_until[name] = now + self.grace
+            self._failures[name] = 0
+            if name in self._degraded:
+                self._rearm(name)
+            elif gen > prev and obs.respawn == "auto":
+                delta = gen - prev
+                caused = self._caused.pop(name, None)
+                if caused is not None and prev < caused <= gen:
+                    delta -= 1
+                if self._record_crashes(name, delta):
+                    self._degrade(obs, gen)
+        self._generations[name] = gen
         healthy = obs.result.status == HealthStatus.HEALTHY
         self._failures[name] = 0 if healthy else self._failures.get(name, 0) + 1
+        st_status = (obs.state or {}).get("status")
+        status = "healthy" if healthy else "unhealthy"
+        if name in self._degraded:
+            status = "degraded"
+        elif obs.respawn == "auto":
+            if obs.state is not None and not obs.bootstrap_alive \
+                    and st_status != "stopped":
+                if not self._relaunch_pending(name):
+                    self._resurrect(obs)
+            elif st_status == "backoff":
+                status = "unhealthy"  # F14 a: the bootstrap is handling it
+            elif (not healthy and self._failures[name] >= self.unhealthy_threshold
+                  and now >= self._grace_until.get(name, 0.0)
+                  and self._caused.get(name) != gen + 1):
+                self._restart(obs)
+            if name in self._degraded:
+                status = "degraded"
         record = {
-            "status": "healthy" if healthy else "unhealthy",
+            "status": status,
             "consecutive_failures": self._failures[name],
             "last_check": time.time(),
-            "generation": obs.generation,
+            "generation": gen,
         }
         write_health(obs.service_dir, record)
         return record
