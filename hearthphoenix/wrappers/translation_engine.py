@@ -10,6 +10,7 @@ import logging
 from typing import Any
 
 from ..health import HealthResult, HealthStatus
+from .io_contracts import enforce_io_contracts
 from .protocol import InterfaceDirection, Message
 
 logger = logging.getLogger(__name__)
@@ -75,11 +76,16 @@ class MessageTranslator:
         proposed-but-unimplemented feature; this is its extension point. The
         {action, payload} envelope is currently identical across protocols, so
         identity forwarding is correct until real transforms are registered.
+
+        Registered I/O contracts are enforced here: inbound contracts for
+        *src_type* run before the transform, outbound contracts for
+        *backend_type* run on its output (ContractViolationError on failure).
         """
+        enforce_io_contracts(self, src_type, "inbound", message)
         transform = self._transforms.get((src_type, backend_type))
-        if transform is None:
-            return message
-        return transform(message)
+        out = message if transform is None else transform(message)
+        enforce_io_contracts(self, backend_type, "outbound", out)
+        return out
 
 
 def _detect_adapter_type(adapter: Any) -> str:
