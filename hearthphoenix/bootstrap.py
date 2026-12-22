@@ -129,6 +129,8 @@ class Bootstrap:
             if isinstance(rp, list):
                 self.reaped = [p for p in rp if isinstance(p, int)][-REAPED_CAP:]
         self._stopping = False
+        self._live_pgid: int | None = None
+        self._new_session = False
         self._sig_r, self._sig_w = os.pipe()
         for fd in (self._sig_r, self._sig_w):
             os.set_blocking(fd, False)
@@ -196,21 +198,29 @@ class Bootstrap:
     # -- process management ---------------------------------------------
 
     def _fork_exec(self, argv: list[str]) -> int:
+        """Fork+exec *argv*; in a new session when ``_new_session`` is set."""
+        new_session = self._new_session
         pid = os.fork()
         if pid == 0:  # child
             try:
+                if new_session:
+                    os.setsid()
                 os.execvp(argv[0], argv)
             except OSError:
                 os._exit(127)
         return pid
 
     def _spawn_daemon(self) -> None:
-        self.daemon_pid = self._fork_exec(self.daemon_cmd)
-        self.generation += 1
+        self._new_session = True
         try:
-            pgid = os.getpgid(self.daemon_pid)
-        except OSError:
-            pgid = self.daemon_pid
+            self.daemon_pid = self._fork_exec(self.daemon_cmd)
+        finally:
+            self._new_session = False
+        self.generation += 1
+        # The child calls setsid(), so its pgid equals its pid; recording the
+        # pid avoids racing the child before setsid() runs.
+        pgid = self.daemon_pid
+        self._live_pgid = pgid
         self.daemon = {"pid": self.daemon_pid, "pgid": pgid,
                        "start_jiffies": proc_start_jiffies(self.daemon_pid),
                        "generation": self.generation}
@@ -220,32 +230,72 @@ class Bootstrap:
                     self.daemon_pid, self.generation)
         self._write_state()
 
-    def _kill_daemon(self) -> None:
-        if self.daemon_pid is None:
-            return
-        pid = self.daemon_pid
+    def _group_alive(self, pgid: int) -> bool:
+        """Return True while any process (zombies excluded once reaped) is in *pgid*."""
         try:
-            os.kill(pid, signal.SIGTERM)
+            os.killpg(pgid, 0)
         except ProcessLookupError:
-            self.daemon_pid = None
-            self._record_exit(None)
-            return
-        deadline = time.monotonic() + self.graceful_timeout
-        while time.monotonic() < deadline:
-            done, wst = os.waitpid(pid, os.WNOHANG)
-            if done == pid:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def _reap_nohang(self) -> None:
+        """Reap every exited child without blocking; track the daemon's exit."""
+        while True:
+            try:
+                pid, wst = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if pid == 0:
+                return
+            if pid == self.daemon_pid:
                 self.daemon_pid = None
                 self._record_exit(wst)
-                return
-            time.sleep(0.05)
-        wst = None
-        try:
-            os.kill(pid, signal.SIGKILL)
-            _, wst = os.waitpid(pid, 0)
-        except (ProcessLookupError, ChildProcessError):
-            pass
-        self.daemon_pid = None
-        self._record_exit(wst)
+            else:
+                self._add_reaped(pid)
+
+    def kill_group(self, pgid: int | None) -> None:
+        """Group-kill *pgid*: SIGTERM group, wait ``graceful_timeout``, SIGKILL group.
+
+        A group that is already gone (``ProcessLookupError``) is not an
+        error. Returns once no member of the group survives (all reaped,
+        since the bootstrap is the subreaper for orphaned grandchildren).
+        """
+        if pgid is None or pgid <= 1 or pgid == os.getpgrp():
+            return
+        had_daemon = self.daemon_pid is not None
+        for sig, wait in ((signal.SIGTERM, self.graceful_timeout),
+                          (signal.SIGKILL, 5.0)):
+            try:
+                os.killpg(pgid, sig)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + wait
+            while True:
+                self._reap_nohang()
+                if not self._group_alive(pgid):
+                    break
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+            if not self._group_alive(pgid):
+                break
+        self._reap_nohang()
+        if had_daemon and self.daemon_pid is not None:
+            # Not our child any more or never reaped: forget it.
+            self.daemon_pid = None
+            self._record_exit(None)
+
+    def _daemon_pgid(self) -> int | None:
+        """pgid of the daemon tree this bootstrap spawned (None if none yet)."""
+        return self._live_pgid
+
+    def _kill_daemon(self) -> None:
+        """Group-kill the current daemon's process tree."""
+        if self._live_pgid is None:
+            return
+        self.kill_group(self._daemon_pgid())
 
     def _reap(self) -> None:
         """Reap all exited children; respawn the daemon if it died on us."""
@@ -259,6 +309,8 @@ class Bootstrap:
             if pid == self.daemon_pid:
                 self.daemon_pid = None
                 self._record_exit(wstatus)
+                # Leftover grandchildren of the dead daemon die with it.
+                self.kill_group(self._daemon_pgid())
                 if self._stopping:
                     self.status = "stopped"
                 elif self.respawn == "hold":
@@ -292,7 +344,23 @@ class Bootstrap:
 
     # -- main loop --------------------------------------------------------
 
+    def _make_dirs(self) -> None:
+        """Create missing run/service dirs for the FIFO and state file as 0700."""
+        for d in {self.fifo_path.parent, self.state_path.parent}:
+            missing = []
+            cur = d
+            while not cur.exists():
+                missing.append(cur)
+                cur = cur.parent
+            for m in reversed(missing):
+                try:
+                    os.mkdir(m, 0o700)
+                except FileExistsError:
+                    continue
+                os.chmod(m, 0o700)
+
     def run(self) -> None:
+        self._make_dirs()
         set_child_subreaper()
         signal.signal(signal.SIGCHLD, lambda s, f: os.write(self._sig_w, b"c"))
         for sig in (signal.SIGTERM, signal.SIGINT):
