@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
+import json
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -21,7 +21,7 @@ from .contracts import (
 )
 from .health import HealthCheck, HealthResult, HealthStatus, CrashLoopDetector
 from .lifecycle import WorkerLifecycle
-from .snapshot import SnapshotManager
+from .snapshot import SnapshotManager, replace_path
 from .transports.base import Transport
 
 logger = logging.getLogger(__name__)
@@ -152,6 +152,7 @@ class Supervisor(Contract):
         """
         with self._op_lock:
             self.transport.on_supervisor_start()
+            self._recover_interrupted_update()
             if self.worker_path and self.worker_path.exists():
                 safe = self.snapshots.get_safe_path()
                 if safe is None:
@@ -202,7 +203,50 @@ class Supervisor(Contract):
         with self._op_lock:
             if self.worker_path is None:
                 raise ValueError("update() requires worker_path")
-            return self._update_locked(source_path)
+            self._write_intent(source_path)
+            try:
+                return self._update_locked(source_path)
+            finally:
+                self._clear_intent()
+
+    INTENT_NAME = "update.intent"
+
+    def _intent_path(self) -> Path:
+        return Path(self.snapshots.snapshot_dir) / self.INTENT_NAME
+
+    def _write_intent(self, source_path: str | Path) -> None:
+        """Atomically write the update intent marker into the snapshot dir."""
+        path = self._intent_path()
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        data = {"source": str(source_path), "pid": os.getpid(), "started_at": time.time()}
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.rename(tmp, path)
+
+    def _clear_intent(self) -> None:
+        try:
+            self._intent_path().unlink()
+        except FileNotFoundError:
+            pass
+
+    def _recover_interrupted_update(self) -> None:
+        """Restore the safe version if a previous update was interrupted."""
+        if not self._intent_path().exists():
+            return
+        safe = self.snapshots.get_safe_path()
+        if safe is None or self.worker_path is None:
+            logger.warning("Found %s but no safe snapshot to restore; ignoring", self._intent_path())
+            self._clear_intent()
+            return
+        self.lifecycle.reset()
+        replace_path(safe.resolve(), self.worker_path)
+        self._clear_intent()
+        logger.warning(
+            "Interrupted update detected; restored safe version %s over %s",
+            safe, self.worker_path,
+        )
 
     def _update_locked(self, source_path: str | Path) -> dict[str, Any]:
         source_path = Path(source_path).expanduser().resolve()
@@ -225,32 +269,7 @@ class Supervisor(Contract):
         # Clear stale transport state so the health check validates the new worker
         self.transport.on_supervisor_stop()
 
-        tmp_path = worker_path.with_suffix('.tmp')
-        try:
-            if tmp_path.exists():
-                if tmp_path.is_dir():
-                    shutil.rmtree(tmp_path)
-                else:
-                    tmp_path.unlink()
-            if source_path.is_dir():
-                shutil.copytree(source_path, tmp_path)
-            else:
-                shutil.copy2(source_path, tmp_path)
-            if tmp_path.is_dir():
-                if worker_path.exists():
-                    if worker_path.is_dir():
-                        shutil.rmtree(worker_path)
-                    else:
-                        worker_path.unlink()
-                shutil.copytree(tmp_path, worker_path)
-            else:
-                os.replace(tmp_path, worker_path)
-        finally:
-            if tmp_path.exists():
-                if tmp_path.is_dir():
-                    shutil.rmtree(tmp_path)
-                else:
-                    tmp_path.unlink()
+        replace_path(source_path, worker_path)
 
         config = self.transport.configure()
         new_proc = self.lifecycle.spawn(self.worker_cmd, config)
@@ -576,6 +595,20 @@ class Supervisor(Contract):
                 continue
 
             if state in ("unrecoverable", "updated", "rolling_back"):
+                continue
+
+            if proc is not None and proc.poll() is not None and getattr(proc, "superseded", False):
+                logger.info("Worker incarnation superseded; rebinding to new incarnation")
+                config = self.transport.configure()
+                try:
+                    new_proc = self.lifecycle.spawn(self.worker_cmd, config)
+                    with self._lock:
+                        self._proc = new_proc
+                    if hasattr(self.transport, "set_process"):
+                        self.transport.set_process(new_proc)
+                except Exception:
+                    logger.exception("Failed to rebind superseded worker")
+                    self._set_state("degraded")
                 continue
 
             if proc is not None and proc.poll() is not None:
