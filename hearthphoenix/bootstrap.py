@@ -307,11 +307,10 @@ class Bootstrap:
                 return
             if pid == 0:
                 return
+            self._add_reaped(pid)
             if pid == self.daemon_pid:
                 self.daemon_pid = None
                 self._record_exit(wst)
-            else:
-                self._add_reaped(pid)
 
     def kill_group(self, pgid: int | None) -> None:
         """Group-kill *pgid*: SIGTERM group, wait ``graceful_timeout``, SIGKILL group.
@@ -364,6 +363,7 @@ class Bootstrap:
                 return
             if pid == 0:
                 return
+            self._add_reaped(pid)
             if pid == self.daemon_pid:
                 self.daemon_pid = None
                 self._record_exit(wstatus)
@@ -376,8 +376,6 @@ class Bootstrap:
                     self.status = "held-dead"
                 else:
                     self._schedule_respawn()
-            else:
-                self._add_reaped(pid)
             self._write_state()
 
     def _schedule_respawn(self) -> float:
