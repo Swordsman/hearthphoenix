@@ -290,3 +290,369 @@ def test_plain_exit_still_crash(tmp_path):
         assert sup.status()["recovery"]["engaged"] is True
     finally:
         sup.stop()
+
+
+# -- F16 recovery ladder (R.recovery.supervisor) ------------------------------
+
+import errno
+import warnings
+
+from hearthphoenix.recovery import Ladder, RecoveryPolicy
+
+FAST = {"restart_tries": 1, "stable_after": 0.4, "reprobe_interval": 0.4,
+        "quick_death": 10.0, "post_change_window": 120.0}
+
+
+class RecordingLifecycle(FakeLifecycle):
+    """FakeLifecycle that really restores files and records each restore source."""
+
+    def __init__(self, events: list) -> None:
+        super().__init__(events)
+        self.sources: list[str] = []
+        self.spawn_error: BaseException | None = None
+
+    def spawn(self, cmd, config):
+        if self.spawn_error is not None:
+            self.events.append("spawn-error")
+            raise self.spawn_error
+        return super().spawn(cmd, config)
+
+    def rollback_and_restart(self, safe, target, cmd, config):
+        self.sources.append(Path(safe).read_text())
+        replace_path(safe, target)
+        self.rollback_calls += 1
+        return self.spawn(cmd, config)
+
+
+def make_ladder_sup(tmp_path: Path, worker: Path, recovery: dict | None = None,
+                    **kw):
+    events: list = []
+    transport = mock.MagicMock()
+    transport.configure.return_value = {}
+    del transport.set_process
+    snaps = SnapshotManager(tmp_path / "snaps")
+    lc = RecordingLifecycle(events)
+    sup = Supervisor(
+        transport, snaps, lc, health_check=lambda: HealthResult(HealthStatus.HEALTHY, ""),
+        worker_cmd=[sys_executable()], worker_path=worker,
+        recovery=dict(FAST if recovery is None else recovery), cooldown_seconds=0.0, **kw,
+    )
+    return sup, snaps, lc
+
+
+def sys_executable() -> str:
+    import sys
+    return sys.executable
+
+
+def read_events(snaps: SnapshotManager) -> list[dict]:
+    path = snaps.snapshot_dir / "events.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def names(snaps: SnapshotManager) -> list[str]:
+    return [e["event"] for e in read_events(snaps)]
+
+
+def test_promote_appends_promoted_at(tmp_path):
+    f = tmp_path / "w.py"
+    f.write_text("v1")
+    snaps = SnapshotManager(tmp_path / "snaps")
+    s1 = snaps.snapshot(f)
+    before = time.time()
+    snaps.promote(s1)
+    snaps.promote(s1)
+    meta = json.loads((snaps.snapshot_dir / "snapshots.json").read_text())[s1.name]
+    assert len(meta["promoted_at"]) == 2
+    assert all(before - 1 <= t <= time.time() for t in meta["promoted_at"])
+    assert SnapshotManager(tmp_path / "snaps").promoted_history() == []  # only the safe one
+
+
+def test_promoted_history_newest_first_excludes_safe(tmp_path):
+    f = tmp_path / "w.py"
+    snaps = SnapshotManager(tmp_path / "snaps")
+    made = []
+    for v in ("v1", "v2", "v3"):
+        f.write_text(v)
+        s = snaps.snapshot(f)
+        snaps.promote(s)
+        made.append(s)
+        time.sleep(0.01)
+    f.write_text("never-promoted")
+    snaps.snapshot(f)
+    hist = snaps.promoted_history()
+    assert [s.snapshot_path.read_text() for s in hist] == ["v2", "v1"]
+    assert made[2].name not in [s.name for s in hist]
+
+
+def test_reserved_files_are_not_snapshots(tmp_path):
+    snaps = SnapshotManager(tmp_path / "snaps")
+    for n in ("recovery.json", "events.jsonl", "hook.log", "update.intent",
+              ".recovery.json.1.tmp", "events.jsonl.tmp"):
+        (snaps.snapshot_dir / n).write_text("{}")
+    assert snaps.list_snapshots() == []
+    (snaps.snapshot_dir / "snapshots.json").unlink(missing_ok=True)
+    assert SnapshotManager(tmp_path / "snaps").list_snapshots() == []
+
+
+def test_deprecated_crash_kwargs_map_with_warning(tmp_path):
+    worker = tmp_path / "w.py"
+    worker.write_text("x\n")
+    with pytest.warns(DeprecationWarning, match="crash_threshold"):
+        sup = Supervisor(mock.MagicMock(), SnapshotManager(tmp_path / "s1"),
+                         FakeLifecycle([]), worker_cmd=["x"], worker_path=worker,
+                         crash_threshold=5, crash_window=7.0)
+    assert sup._policy.restart_tries == 5
+    assert sup._policy.quick_death == 7.0 and sup._policy.post_change_window == 7.0
+    with pytest.warns(DeprecationWarning):
+        sup = Supervisor(mock.MagicMock(), SnapshotManager(tmp_path / "s2"),
+                         FakeLifecycle([]), worker_cmd=["x"], worker_path=worker,
+                         crash_threshold=5, recovery={"restart_tries": 2})
+    assert sup._policy.restart_tries == 2  # recovery wins over the deprecated kwarg
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        sup = Supervisor(mock.MagicMock(), SnapshotManager(tmp_path / "s3"),
+                         FakeLifecycle([]), worker_cmd=["x"], worker_path=worker)
+    assert sup._policy == RecoveryPolicy()
+
+
+def test_bad_recovery_config_warns_and_defaults(tmp_path, caplog):
+    worker = tmp_path / "w.py"
+    worker.write_text("x\n")
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.recovery"):
+        sup = Supervisor(mock.MagicMock(), SnapshotManager(tmp_path / "s"),
+                         FakeLifecycle([]), worker_cmd=["x"], worker_path=worker,
+                         recovery={"restart_tries": -1, "ladder": ["restart", "bogus"],
+                                   "zzz": 1})
+    assert sup._policy.restart_tries == 3
+    assert sup._policy.ladder == ("restart", "quarantine")
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING
+                and r.name == "hearthphoenix.recovery"]) == 3
+    with caplog.at_level(logging.WARNING):
+        Supervisor(mock.MagicMock(), SnapshotManager(tmp_path / "s2"), FakeLifecycle([]),
+                   worker_cmd=["x"], worker_path=worker, recovery="nonsense")  # type: ignore[arg-type]
+
+
+def test_status_reports_recovery_and_persists(tmp_path):
+    worker = tmp_path / "w.py"
+    worker.write_text("v\n")
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker)
+    sup.start()
+    try:
+        st = sup.status()["recovery"]
+        assert st["rung"] == "restart" and st["engaged"] is False
+        lc.spawned[0].die(1)
+        assert _wait(lambda: len(lc.spawned) == 2)
+        on_disk = json.loads((snaps.snapshot_dir / "recovery.json").read_text())
+        assert on_disk["rung"] == "restart" and on_disk["attempts"] == 1
+        assert sup.status()["recovery"]["engaged"] is True
+        assert names(snaps)[:1] == ["failure"]
+        # stable for stable_after -> recovered, ladder reset
+        assert _wait(lambda: "recovered" in names(snaps))
+        assert sup.status()["recovery"]["engaged"] is False
+    finally:
+        sup.stop()
+
+
+def test_ladder_resumes_same_rung_after_restart(tmp_path):
+    """A new Supervisor on the same snapshot dir continues from the persisted rung."""
+    worker = tmp_path / "w.py"
+    worker.write_text("v\n")
+    snapdir = tmp_path / "snaps"
+    snapdir.mkdir()
+    pol = RecoveryPolicy.from_config(FAST, source="t")
+    lad = Ladder(pol)
+    from hearthphoenix.recovery import Failure
+    lad.on_failure(Failure(1.0, 1, None, 0.1, False, None), lambda r: True)
+    assert lad.rung == "restart" and lad.state()["attempts"] == 1
+    (snapdir / "recovery.json").write_text(json.dumps(lad.state()))
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker)
+    assert sup.status()["recovery"] == lad.state()
+    sup.start()
+    try:
+        lc.spawned[0].die(1)
+        # restart's single try is used up -> skipped, next rung is rollback
+        assert _wait(lambda: lc.rollback_calls == 1)
+        ev = read_events(snaps)
+        assert any(e["event"] == "rung_skipped" and e["rung"] == "restart" for e in ev)
+        assert any(e["event"] == "escalate" and e["rung"] == "rollback" for e in ev)
+    finally:
+        sup.stop()
+
+
+def test_quarantined_state_resumes_without_spawning(tmp_path):
+    worker = tmp_path / "w.py"
+    worker.write_text("v\n")
+    snapdir = tmp_path / "snaps"
+    snapdir.mkdir()
+    state = {"version": 1, "rung": "quarantine", "rung_index": 4, "attempts": 1,
+             "engaged": True, "failure_class": "quick_death",
+             "quarantined_since": time.time(), "last_reprobe": None}
+    (snapdir / "recovery.json").write_text(json.dumps(state))
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker,
+                                     recovery={**FAST, "reprobe_interval": 60.0})
+    sup.start()
+    try:
+        assert sup.state == "quarantined"
+        assert lc.spawned == [] and lc.reset_calls == 1
+        assert sup.status()["worker_status"] == "not_running"
+        time.sleep(0.5)
+        assert lc.spawned == []
+    finally:
+        sup.stop()
+
+
+def test_exit_127_enters_at_rollback(tmp_path):
+    worker = tmp_path / "w.py"
+    worker.write_text("v\n")
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker)
+    sup.start()
+    try:
+        lc.spawned[0].die(127)
+        assert _wait(lambda: lc.rollback_calls == 1)
+        assert len(lc.spawned) == 2  # no plain restart came first
+        fail = read_events(snaps)[0]
+        assert fail["event"] == "failure" and fail["failure_class"] == "not_found"
+    finally:
+        sup.stop()
+
+
+def test_spawn_enoent_escalates_to_quarantine_then_reprobe_skipped(tmp_path):
+    """Spawn failures are failures; NOT_FOUND reprobes are skipped while the executable is missing."""
+    worker = tmp_path / "w.py"
+    worker.write_text("v\n")
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker)
+    sup.start()
+    try:
+        sup.worker_cmd = [str(tmp_path / "missing-binary")]
+        lc.spawn_error = FileNotFoundError(errno.ENOENT, "nope")
+        lc.spawned[0].die(1)
+        assert _wait(lambda: sup.state == "quarantined")
+        assert _wait(lambda: "reprobe_skipped" in names(snaps), timeout=5.0)
+        assert sup.status()["recovery"]["failure_class"] == "not_found"
+        assert "unrecoverable" not in json.dumps(read_events(snaps))
+        # executable appears: next reprobe makes a trial
+        lc.spawn_error = None
+        exe = tmp_path / "missing-binary"
+        exe.write_text("#!/bin/sh\n")
+        assert _wait(lambda: "reprobe" in names(snaps), timeout=5.0)
+        assert _wait(lambda: "recovered" in names(snaps), timeout=5.0)
+        assert sup.state == "running"
+    finally:
+        sup.stop()
+
+
+def test_older_never_restores_current_safe(tmp_path):
+    worker = tmp_path / "w.py"
+    worker.write_text("v1")
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker, recovery={**FAST, "stable_after": 60.0})
+    sup.start()  # auto-start promotes v1
+    try:
+        new = tmp_path / "v2.py"
+        new.write_text("v2")
+        assert sup.update(new)["action"] == "commit"  # promotes v2
+        for _ in range(3):  # rollback (v2 again), older #1 (v1), then quarantine
+            n = len(lc.spawned)
+            lc.spawned[-1].die(1)
+            assert _wait(lambda: len(lc.spawned) > n or sup.state == "quarantined")
+        assert _wait(lambda: sup.state == "quarantined")
+        assert lc.sources == ["v2", "v1"]  # older used v1 only, never the safe v2 again
+        ev = read_events(snaps)
+        assert any(e["event"] == "rung_skipped" and e["rung"] == "older"
+                   and e["detail"] == {"reason": "unavailable"} for e in ev)
+    finally:
+        sup.stop()
+
+
+def test_update_commit_rearms(tmp_path):
+    worker = tmp_path / "w.py"
+    worker.write_text("v1")
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker, recovery={**FAST, "stable_after": 60.0})
+    sup.start()
+    try:
+        lc.spawned[0].die(1)
+        assert _wait(lambda: len(lc.spawned) == 2)
+        assert sup.status()["recovery"]["engaged"] is True
+        new = tmp_path / "v2.py"
+        new.write_text("v2")
+        assert sup.update(new)["action"] == "commit"
+        assert sup.status()["recovery"]["engaged"] is False
+        assert names(snaps)[-1] == "rearm"
+        on_disk = json.loads((snaps.snapshot_dir / "recovery.json").read_text())
+        assert on_disk["engaged"] is False and on_disk["last_change_at"] is not None
+        # a failure right after the change is post_change and enters at rollback
+        lc.spawned[-1].die(1)
+        assert _wait(lambda: lc.rollback_calls >= 1)
+        fails = [e for e in read_events(snaps) if e["event"] == "failure"]
+        assert fails[-1]["failure_class"] == "post_change"
+    finally:
+        sup.stop()
+
+
+def _clean_setup(tmp_path: Path):
+    worker = tmp_path / "app" / "w.py"
+    worker.parent.mkdir()
+    worker.write_text("v")
+    state = tmp_path / "app" / "state"
+    (state / "sub").mkdir(parents=True)
+    (state / "sub" / "x").write_text("x")
+    (state / "f").write_text("f")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("keep")
+    (state / "link").symlink_to(outside, target_is_directory=True)
+    (state / "flink").symlink_to(outside / "keep")
+    return worker, state, outside
+
+
+def test_clean_deletes_only_contents(tmp_path):
+    worker, state, outside = _clean_setup(tmp_path)
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker,
+                                     recovery={**FAST, "clean_paths": ["state"]})
+    assert sup._available("clean") is True
+    sup._clean_contents()
+    assert state.is_dir() and list(state.iterdir()) == []
+    assert (outside / "keep").read_text() == "keep"
+    assert worker.exists()
+
+
+def test_clean_skips_unsafe_entries(tmp_path, caplog):
+    worker, state, outside = _clean_setup(tmp_path)
+    (tmp_path / "symdir").symlink_to(outside, target_is_directory=True)
+    cfg = {**FAST, "clean_paths": [str(tmp_path / "symdir"), str(tmp_path / "app"),
+                                   "/", str(tmp_path / "missing"),
+                                   str(tmp_path / "snaps" / "..")]}
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.supervisor"):
+        sup, snaps, lc = make_ladder_sup(tmp_path, worker, recovery=cfg)
+        assert sup._clean_targets() == []
+        assert sup._available("clean") is False
+        sup._clean_contents()
+    assert (outside / "keep").exists() and worker.exists() and (state / "f").exists()
+    msgs = " ".join(r.message for r in caplog.records)
+    assert "symlink" in msgs and "filesystem root" in msgs and "contains the worker" in msgs
+
+
+def test_clean_unavailable_without_clean_paths(tmp_path):
+    worker = tmp_path / "w.py"
+    worker.write_text("v")
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker)
+    assert sup._available("clean") is False
+
+
+def test_superseded_records_no_ladder_failure(tmp_path):
+    worker = tmp_path / "w.py"
+    worker.write_text("v\n")
+    sup, snaps, lc = make_ladder_sup(tmp_path, worker)
+    sup.start()
+    try:
+        proc = lc.spawned[0]
+        proc.superseded = True
+        proc.die(0)
+        assert _wait(lambda: len(lc.spawned) == 2)
+        time.sleep(0.2)
+        assert sup.status()["recovery"]["engaged"] is False
+        assert read_events(snaps) == []
+    finally:
+        sup.stop()
