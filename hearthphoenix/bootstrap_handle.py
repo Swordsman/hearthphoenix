@@ -49,7 +49,8 @@ class BootstrapHandle:
                graceful_timeout: float = 30.0, respawn: str = "auto",
                env: dict[str, str] | None = None,
                cwd: str | Path | None = None,
-               config_hash: str | None = None) -> "BootstrapHandle":
+               config_hash: str | None = None,
+               reprobe_interval: float | None = None) -> "BootstrapHandle":
         """Start a bootstrap subreaper for *daemon_cmd*.
 
         *run_dir* holds the control FIFO and state file; one directory
@@ -58,7 +59,9 @@ class BootstrapHandle:
         complete launch environment (default: the caller's), fixed for
         every respawn; its sha256 is recorded as ``launch_env_hash``.
         *cwd* is the bootstrap's (and daemon's) working directory
-        (default: the caller's).
+        (default: the caller's). *reprobe_interval*, when set, is
+        forwarded as ``--reprobe-interval`` (the bootstrap validates it and
+        falls back to its default 600.0 with a warning).
         """
         if respawn not in ("auto", "hold"):
             raise ValueError(f"respawn must be 'auto' or 'hold': {respawn!r}")
@@ -73,6 +76,8 @@ class BootstrapHandle:
                 "--respawn", respawn]
         if config_hash is not None:
             argv += ["--config-hash", str(config_hash)]
+        if reprobe_interval is not None:
+            argv += ["--reprobe-interval", str(reprobe_interval)]
         argv += ["--", *daemon_cmd]
         launch_env = dict(os.environ if env is None else env)
         # Detach: the bootstrap (and its daemon) must not hold the
