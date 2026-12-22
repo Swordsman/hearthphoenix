@@ -213,6 +213,8 @@ def test_supervisor_rollback_failure_degraded(tmp_worker_dir: Path):
     result = sup.update(bad_source)
     assert result["success"] is False
     assert result["action"] in ("rollback-failed", "rollback-failed-recovered")
+    assert isinstance(result["health"], HealthResult)
+    assert result["state"] == sup.state
     assert "health" in result, "Expected 'health' key in update result"
     # After rollback failure, supervisor attempts cold restart from the same source.
     # The source is valid (just unhealthy per health_check), so cold restart should succeed.

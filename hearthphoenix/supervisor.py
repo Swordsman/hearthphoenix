@@ -54,6 +54,7 @@ class Supervisor(Contract):
         self._started = False
         self._state = "cold"
         self._lock = threading.Lock()
+        self._op_lock = threading.RLock()
         self._crash_detector = CrashLoopDetector(
             threshold=crash_threshold, window_seconds=crash_window
         )
@@ -121,181 +122,189 @@ class Supervisor(Contract):
             logger.debug("Contract verification skipped (not a WorkerContract worker)", exc_info=True)
             return None
 
-    @precondition(lambda self: not self._started)
-    def start(self) -> None:
-        """Start the supervisor and the initial worker."""
-        self.transport.on_supervisor_start()
-        if self.worker_path and self.worker_path.exists():
-            safe = self.snapshots.get_safe_path()
-            if safe is None:
-                snap = self.snapshots.snapshot(self.worker_path, label="auto-start")
-                self.snapshots.promote(snap)
+    def _await_health(self, timeout: float = 5.0, retries: int = 5) -> HealthResult:
+        """Wait for the worker to become healthy via the configured check or transport."""
+        if self.health_check is not None:
+            return self.lifecycle.await_healthy(
+                self._invoke_health_check, timeout=timeout, retries=retries
+            )
+        return self.lifecycle.await_healthy(
+            lambda: self.transport.health_check(timeout=timeout),
+            timeout=timeout,
+            retries=retries,
+        )
 
-        config = self.transport.configure()
-        proc = self.lifecycle.spawn(self.worker_cmd, config)
+    def _kill_current(self, graceful_timeout: float) -> None:
+        """Detach the current worker under ``_lock`` and kill it outside the lock."""
         with self._lock:
-            self._proc = proc
-            self._started = True
-            self._state = "running"
-        self._stop_event.clear()
+            proc = self._proc
+            self._proc = None
+        if proc is not None and proc.poll() is None:
+            self.lifecycle.kill(proc, graceful_timeout=graceful_timeout)
 
-        # If transport supports process binding (e.g., PipeTransport), bind it now
-        if hasattr(self.transport, "set_process"):
-            self.transport.set_process(proc)
+    @precondition(lambda self, wait_healthy=False, timeout=10.0: not self._started)
+    def start(self, wait_healthy: bool = False, timeout: float = 10.0) -> None:
+        """Start the supervisor and the initial worker.
 
-        self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
-        self._monitor_thread.start()
+        With ``wait_healthy=True`` the call waits up to ``timeout`` seconds for
+        the worker to report healthy; if it does not, the worker is stopped,
+        the supervisor returns to ``cold`` and ``RuntimeError`` is raised.
+        """
+        with self._op_lock:
+            self.transport.on_supervisor_start()
+            if self.worker_path and self.worker_path.exists():
+                safe = self.snapshots.get_safe_path()
+                if safe is None:
+                    snap = self.snapshots.snapshot(self.worker_path, label="auto-start")
+                    self.snapshots.promote(snap)
 
-        # Run contract verification on first start (backward compatible —
-        # non-WorkerContract workers are silently skipped).
-        self._verification_report = self._run_contract_verification_if_applicable()
+            config = self.transport.configure()
+            proc = self.lifecycle.spawn(self.worker_cmd, config)
+            with self._lock:
+                self._proc = proc
+                self._started = True
+                self._state = "running"
+            self._stop_event.clear()
 
-        logger.info("Supervisor started with worker PID %s", proc.pid)
+            # If transport supports process binding (e.g., PipeTransport), bind it now
+            if hasattr(self.transport, "set_process"):
+                self.transport.set_process(proc)
+
+            if wait_healthy:
+                result = self._await_health(timeout=timeout, retries=5)
+                if result.status != HealthStatus.HEALTHY:
+                    self._kill_current(graceful_timeout=5.0)
+                    with self._lock:
+                        self._started = False
+                        self._state = "cold"
+                    self.transport.on_supervisor_stop()
+                    raise RuntimeError(
+                        f"Worker failed to become healthy: {result.message}"
+                    )
+
+            self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
+            self._monitor_thread.start()
+
+            # Run contract verification on first start (backward compatible —
+            # non-WorkerContract workers are silently skipped).
+            self._verification_report = self._run_contract_verification_if_applicable()
+
+            logger.info("Supervisor started with worker PID %s", proc.pid)
 
     def update(self, source_path: str | Path) -> dict[str, Any]:
-        """Transactional update: validate, snapshot, swap, health-check, commit/rollback."""
+        """Transactional update: validate, snapshot, swap, health-check, commit/rollback.
+
+        Returns ``{"success", "action", "state", "health"}`` where ``action`` is
+        one of ``commit``, ``rollback``, ``rollback-failed-recovered`` or
+        ``rollback-failed`` and ``state`` is the actual state after the call.
+        Raises ``ValueError`` if the supervisor has no ``worker_path``.
+        """
+        with self._op_lock:
+            if self.worker_path is None:
+                raise ValueError("update() requires worker_path")
+            return self._update_locked(source_path)
+
+    def _update_locked(self, source_path: str | Path) -> dict[str, Any]:
         source_path = Path(source_path).expanduser().resolve()
         if not source_path.exists():
             raise FileNotFoundError(f"Source path does not exist: {source_path}")
+        worker_path = self.worker_path
+        assert worker_path is not None
 
-        # Validate
         self._validate_source(source_path)
 
-        # Snapshot current
-        if self.worker_path and self.worker_path.exists():
-            self.snapshots.snapshot(self.worker_path, label="pre-update")
+        if worker_path.exists():
+            self.snapshots.snapshot(worker_path, label="pre-update")
 
-        # Save prior verification state for rollback
         self._prior_verification_report = self._verification_report
 
         with self._lock:
-            # Stop old worker
-            if self._proc is not None and self._proc.poll() is None:
-                self.lifecycle.kill(self._proc, graceful_timeout=5.0)
-            self._proc = None
             self._state = "updated"
+        self._kill_current(graceful_timeout=5.0)
 
         # Clear stale transport state so the health check validates the new worker
         self.transport.on_supervisor_stop()
 
-        # File I/O happens outside the lock here. This is INTENTIONAL and safe:
-        # the old worker is dead, so there is no race between the old worker
-        # reading worker_path and us writing to it. The only potential race is
-        # concurrent update() calls from multiple threads, which should be
-        # serialized at a higher level if needed.
-        if self.worker_path:
-            tmp_path = self.worker_path.with_suffix('.tmp')
-            try:
-                if tmp_path.exists():
-                    if tmp_path.is_dir():
-                        shutil.rmtree(tmp_path)
-                    else:
-                        tmp_path.unlink()
-                if source_path.is_dir():
-                    shutil.copytree(source_path, tmp_path)
-                else:
-                    shutil.copy2(source_path, tmp_path)
+        tmp_path = worker_path.with_suffix('.tmp')
+        try:
+            if tmp_path.exists():
                 if tmp_path.is_dir():
-                    # os.replace() cannot replace directories on Windows
-                    if self.worker_path.exists():
-                        if self.worker_path.is_dir():
-                            shutil.rmtree(self.worker_path)
-                        else:
-                            self.worker_path.unlink()
-                    shutil.copytree(tmp_path, self.worker_path)
+                    shutil.rmtree(tmp_path)
                 else:
-                    os.replace(tmp_path, self.worker_path)
-            finally:
-                if tmp_path.exists():
-                    if tmp_path.is_dir():
-                        shutil.rmtree(tmp_path)
+                    tmp_path.unlink()
+            if source_path.is_dir():
+                shutil.copytree(source_path, tmp_path)
+            else:
+                shutil.copy2(source_path, tmp_path)
+            if tmp_path.is_dir():
+                if worker_path.exists():
+                    if worker_path.is_dir():
+                        shutil.rmtree(worker_path)
                     else:
-                        tmp_path.unlink()
+                        worker_path.unlink()
+                shutil.copytree(tmp_path, worker_path)
+            else:
+                os.replace(tmp_path, worker_path)
+        finally:
+            if tmp_path.exists():
+                if tmp_path.is_dir():
+                    shutil.rmtree(tmp_path)
+                else:
+                    tmp_path.unlink()
 
+        config = self.transport.configure()
+        new_proc = self.lifecycle.spawn(self.worker_cmd, config)
         with self._lock:
-            config = self.transport.configure()
-            new_proc = self.lifecycle.spawn(self.worker_cmd, config)
             self._proc = new_proc
-            if hasattr(self.transport, "set_process"):
-                self.transport.set_process(new_proc)
+        if hasattr(self.transport, "set_process"):
+            self.transport.set_process(new_proc)
 
-        # Health check
-        if self.health_check is not None:
-            result = self.lifecycle.await_healthy(
-                self._invoke_health_check, timeout=5.0, retries=5
-            )
-        else:
-            result = self.lifecycle.await_healthy(
-                lambda: self.transport.health_check(timeout=5.0),
-                timeout=5.0,
-                retries=5,
-            )
+        result = self._await_health()
 
         if result.status == HealthStatus.HEALTHY:
-            # Run contract verification on the new worker
             new_report = self._run_contract_verification_if_applicable()
-
-            # Commit
-            new_snap = (
-                self.snapshots.snapshot(self.worker_path, label="post-update")
-                if self.worker_path
-                else None
-            )
-            if new_snap:
-                self.snapshots.promote(new_snap)
+            new_snap = self.snapshots.snapshot(worker_path, label="post-update")
+            self.snapshots.promote(new_snap)
             with self._lock:
                 self._crash_detector.reset()
                 self._state = "running"
                 if new_report is not None:
                     self._verification_report = new_report
             logger.info("Update committed successfully")
-            return {"success": True, "action": "commit", "state": "running", "health": result}
-        else:
-            # Rollback
-            logger.warning("Update failed health check; rolling back")
+            return {"success": True, "action": "commit", "state": self.state, "health": result}
+
+        logger.warning("Update failed health check; rolling back")
+        with self._lock:
+            self._state = "rolling_back"
+            self._verification_report = self._prior_verification_report
+        self._kill_current(graceful_timeout=3.0)
+
+        safe = self.snapshots.get_safe_path()
+        rollback_proc = None
+        rollback_result = result
+        if safe is not None:
+            try:
+                rollback_proc = self.lifecycle.rollback_and_restart(
+                    safe, worker_path, self.worker_cmd, config
+                )
+            except Exception:
+                logger.exception("Rollback restart failed")
+        if rollback_proc is not None:
             with self._lock:
-                if self._proc is not None and self._proc.poll() is None:
-                    self.lifecycle.kill(self._proc, graceful_timeout=3.0)
-                self._proc = None
-                self._state = "rolling_back"
-                # Restore prior verification state
-                self._verification_report = self._prior_verification_report
-
-                safe = self.snapshots.get_safe_path()
-                if safe and self.worker_path:
-                    self._proc = self.lifecycle.rollback_and_restart(
-                        safe, self.worker_path, self.worker_cmd, config
-                    )
-                rollback_proc = self._proc
-
-            if rollback_proc:
-                if hasattr(self.transport, "set_process"):
-                    self.transport.set_process(rollback_proc)
-                # Re-run health check on rolled-back version
-                if self.health_check is not None:
-                    rollback_result = self.lifecycle.await_healthy(
-                        self._invoke_health_check, timeout=5.0, retries=5
-                    )
-                else:
-                    rollback_result = self.lifecycle.await_healthy(
-                        lambda: self.transport.health_check(timeout=5.0),
-                        timeout=5.0,
-                        retries=5,
-                    )
-                if rollback_result.status != HealthStatus.HEALTHY:
-                    logger.critical("Rollback version failed health check; stopping worker")
-                    with self._lock:
-                        if self._proc is not None and self._proc.poll() is None:
-                            self.lifecycle.kill(self._proc, graceful_timeout=3.0)
-                        self._proc = None
-                    # Gap 1.6: attempt cold restart as last resort
-                    return self._attempt_recovery_after_rollback()
+                self._proc = rollback_proc
+            if hasattr(self.transport, "set_process"):
+                self.transport.set_process(rollback_proc)
+            rollback_result = self._await_health()
+            if rollback_result.status == HealthStatus.HEALTHY:
                 with self._lock:
                     self._state = "running"
                 logger.info("Rollback complete; worker restarted from safe version")
-            return {"success": False, "action": "rollback", "state": "running", "health": result}
+                return {"success": False, "action": "rollback", "state": self.state, "health": result}
+            logger.critical("Rollback version failed health check; stopping worker")
+            self._kill_current(graceful_timeout=3.0)
+        return self._attempt_recovery_after_rollback(rollback_result)
 
-    def _attempt_recovery_after_rollback(self) -> dict[str, Any]:
+    def _attempt_recovery_after_rollback(self, health: HealthResult) -> dict[str, Any]:
         """Enter DEGRADED and attempt a cold restart from worker_cmd."""
         self._set_state("degraded")
         if self.worker_cmd:
@@ -308,28 +317,29 @@ class Supervisor(Contract):
                 if hasattr(self.transport, "set_process"):
                     self.transport.set_process(proc)
                 logger.info("Cold restart succeeded after rollback failure")
-                return {"success": False, "action": "rollback-failed-recovered", "state": "running", "health": None}
+                return {"success": False, "action": "rollback-failed-recovered", "state": self.state, "health": health}
             except Exception:
                 logger.exception("Cold restart failed after rollback failure")
         with self._lock:
             self._started = False
             self._state = "degraded"
-        return {"success": False, "action": "rollback-failed", "state": "degraded", "health": None}
+        return {"success": False, "action": "rollback-failed", "state": self.state, "health": health}
 
     def stop(self) -> None:
-        """Stop the supervisor and worker."""
-        self._stop_event.set()
-        with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
-                self.lifecycle.kill(self._proc, graceful_timeout=5.0)
-            self._proc = None
-            self._started = False
-            self._state = "cold"
-        self.transport.on_supervisor_stop()
-        if self._monitor_thread is not None:
-            self._monitor_thread.join(timeout=5.0)
-            self._monitor_thread = None
-        logger.info("Supervisor stopped")
+        """Stop the supervisor and worker, leaving no live worker behind."""
+        with self._op_lock:
+            self._stop_event.set()
+            with self._lock:
+                self._started = False
+                self._state = "cold"
+            self._kill_current(graceful_timeout=5.0)
+            self.transport.on_supervisor_stop()
+            if self._monitor_thread is not None:
+                self._monitor_thread.join(timeout=5.0)
+                self._monitor_thread = None
+            # S8: a monitor-thread restart may have spawned a worker during the join.
+            self._kill_current(graceful_timeout=5.0)
+            logger.info("Supervisor stopped")
 
     @classmethod
     def wrap_worker(
@@ -497,25 +507,26 @@ class Supervisor(Contract):
         health_check: Callable[[], HealthResult] | HealthCheck | None = None,
     ) -> None:
         """Swap injected dependencies without restarting the supervisor process."""
-        # Gap 1.8: validate new transport before swapping, release lock during hooks
-        if transport is not None:
-            # Validate before any swap
-            transport.configure()
-            with self._lock:
-                old = self.transport
-                self.transport = transport
-            # Release lock while calling external hooks
-            old.on_supervisor_stop()
-            self.transport.on_supervisor_start()
+        with self._op_lock:
+            # Gap 1.8: validate new transport before swapping, release lock during hooks
+            if transport is not None:
+                # Validate before any swap
+                transport.configure()
+                with self._lock:
+                    old = self.transport
+                    self.transport = transport
+                # Release lock while calling external hooks
+                old.on_supervisor_stop()
+                self.transport.on_supervisor_start()
 
-        with self._lock:
-            if snapshot_manager is not None:
-                self.snapshots = snapshot_manager
-            if lifecycle is not None:
-                self.lifecycle = lifecycle
-            if health_check is not None:
-                self.health_check = health_check
-        logger.info("Supervisor reconfigured")
+            with self._lock:
+                if snapshot_manager is not None:
+                    self.snapshots = snapshot_manager
+                if lifecycle is not None:
+                    self.lifecycle = lifecycle
+                if health_check is not None:
+                    self.health_check = health_check
+            logger.info("Supervisor reconfigured")
 
     def _validate_source(
         self, source_path: Path, import_check: bool = False
@@ -595,7 +606,7 @@ class Supervisor(Contract):
                         )
                         with self._lock:
                             self._proc = new_proc
-                            if self._state != "rolling_back":
+                            if self._started and self._state not in ("rolling_back", "updated"):
                                 self._state = "running"
                         if hasattr(self.transport, "set_process"):
                             self.transport.set_process(new_proc)
@@ -609,7 +620,7 @@ class Supervisor(Contract):
                         new_proc = self.lifecycle.spawn(self.worker_cmd, config)
                         with self._lock:
                             self._proc = new_proc
-                            if self._state != "rolling_back":
+                            if self._started and self._state not in ("rolling_back", "updated"):
                                 self._state = "running"
                         if hasattr(self.transport, "set_process"):
                             self.transport.set_process(new_proc)
