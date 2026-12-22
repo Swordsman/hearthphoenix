@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
+import sys
 import time
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +16,7 @@ import pytest
 
 from hearthphoenix import snapshot as snapmod
 from hearthphoenix.health import HealthResult, HealthStatus
+from hearthphoenix.recovery import Failure, Ladder, RecoveryPolicy
 from hearthphoenix.snapshot import SnapshotManager, replace_path
 from hearthphoenix.supervisor import Supervisor
 
@@ -294,10 +298,6 @@ def test_plain_exit_still_crash(tmp_path):
 
 # -- F16 recovery ladder (R.recovery.supervisor) ------------------------------
 
-import errno
-import warnings
-
-from hearthphoenix.recovery import Ladder, RecoveryPolicy
 
 FAST = {"restart_tries": 1, "stable_after": 0.4, "reprobe_interval": 0.4,
         "quick_death": 10.0, "post_change_window": 120.0}
@@ -334,15 +334,10 @@ def make_ladder_sup(tmp_path: Path, worker: Path, recovery: dict | None = None,
     lc = RecordingLifecycle(events)
     sup = Supervisor(
         transport, snaps, lc, health_check=lambda: HealthResult(HealthStatus.HEALTHY, ""),
-        worker_cmd=[sys_executable()], worker_path=worker,
+        worker_cmd=[sys.executable], worker_path=worker,
         recovery=dict(FAST if recovery is None else recovery), cooldown_seconds=0.0, **kw,
     )
     return sup, snaps, lc
-
-
-def sys_executable() -> str:
-    import sys
-    return sys.executable
 
 
 def read_events(snaps: SnapshotManager) -> list[dict]:
@@ -464,7 +459,6 @@ def test_ladder_resumes_same_rung_after_restart(tmp_path):
     snapdir.mkdir()
     pol = RecoveryPolicy.from_config(FAST, source="t")
     lad = Ladder(pol)
-    from hearthphoenix.recovery import Failure
     lad.on_failure(Failure(1.0, 1, None, 0.1, False, None), lambda r: True)
     assert lad.rung == "restart" and lad.state()["attempts"] == 1
     (snapdir / "recovery.json").write_text(json.dumps(lad.state()))
@@ -666,3 +660,20 @@ def test_bad_cooldown_warns_and_defaults(tmp_path, caplog):
                          worker_cmd=["x"], worker_path=worker, cooldown_seconds=-1)
     assert sup._cooldown_seconds == 10.0
     assert any("cooldown_seconds=-1" in r.message for r in caplog.records)
+
+
+def test_clean_skips_entry_inside_snapshot_dir(tmp_path, caplog):
+    """A clean_paths entry inside the snapshot dir would delete checkpoints: skipped with a WARNING."""
+    worker = tmp_path / "app" / "w.py"
+    worker.parent.mkdir()
+    worker.write_text("v")
+    inner = tmp_path / "snaps" / "inner"
+    inner.mkdir(parents=True)
+    (inner / "keep").write_text("keep")
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.supervisor"):
+        sup, snaps, lc = make_ladder_sup(tmp_path, worker,
+                                         recovery={**FAST, "clean_paths": [str(inner)]})
+        assert sup._clean_targets() == []
+        assert sup._available("clean") is False
+    assert (inner / "keep").read_text() == "keep"
+    assert any("inside the snapshot directory" in r.message for r in caplog.records)

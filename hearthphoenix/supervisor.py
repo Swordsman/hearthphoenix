@@ -980,11 +980,13 @@ class Supervisor(Contract):
         """Usable clean_paths directories (relative ones are under worker_path's directory).
 
         An entry is skipped, with one WARNING per entry and reason, when it
-        is a symlink, is the filesystem root, or contains the snapshot dir or
-        the worker path; a missing entry or a file has nothing to clean.
+        is a symlink, is the filesystem root, contains the snapshot dir or
+        the worker path, or lies inside the snapshot dir (cleaning it would
+        delete checkpoints); a missing entry or a file has nothing to clean.
         """
         base = self.worker_path.parent if self.worker_path else Path.cwd()
-        protected = [Path(self.snapshots.snapshot_dir).resolve()]
+        snap_dir = Path(self.snapshots.snapshot_dir).resolve()
+        protected = [snap_dir]
         if self.worker_path is not None:
             protected.append(self.worker_path.resolve())
         targets: list[Path] = []
@@ -1003,6 +1005,9 @@ class Supervisor(Contract):
                 continue
             if any(p == real or real in p.parents for p in protected):
                 self._warn_clean(raw, "contains the worker or snapshot directory")
+                continue
+            if snap_dir in real.parents:
+                self._warn_clean(raw, "is inside the snapshot directory")
                 continue
             targets.append(real)
         return targets

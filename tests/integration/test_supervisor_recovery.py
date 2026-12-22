@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from hearthphoenix.bootstrap_handle import BootstrapHandle
 from hearthphoenix.bootstrap_lifecycle import BootstrapLifecycle
 from hearthphoenix.health import HealthResult, HealthStatus
 from hearthphoenix.lifecycle import WorkerLifecycle
@@ -89,8 +90,15 @@ def starts(base: Path) -> list[str]:
     return path.read_text().split() if path.exists() else []
 
 
+_LIVE: list[Supervisor] = []
+
+
 def make(base: Path, recovery: dict, **kw) -> tuple[Supervisor, Path]:
-    """A direct-worker Supervisor over base/app/worker.py (written by the caller)."""
+    """A direct-worker Supervisor over base/app/worker.py (written by the caller).
+
+    Every Supervisor made here is stopped by the ``base`` fixture's teardown,
+    also when a test fails, so no worker outlives its test.
+    """
     worker = base / "app" / "worker.py"
     snap_dir = base / "snaps"
     sup = Supervisor(
@@ -104,13 +112,17 @@ def make(base: Path, recovery: dict, **kw) -> tuple[Supervisor, Path]:
         recovery=dict(recovery),
         **kw,
     )
+    _LIVE.append(sup)
     return sup, snap_dir
 
 
 @pytest.fixture
-def base(tmp_path: Path) -> Path:
+def base(tmp_path: Path):
+    """tmp_path with an app/ dir; stops every Supervisor made during the test."""
     (tmp_path / "app").mkdir()
-    return tmp_path
+    yield tmp_path
+    while _LIVE:
+        _LIVE.pop().stop()
 
 
 def test_restart_rung_recovers(base):
@@ -123,7 +135,6 @@ def test_restart_rung_recovers(base):
     assert starts(base) == ["v1", "v1"]
     assert sup.state == "running" and sup.status()["worker_status"] == "running"
     assert sup.status()["recovery"]["engaged"] is False
-    sup.stop()
 
 
 def test_rollback_rung_restores_safe(base):
@@ -139,7 +150,6 @@ def test_rollback_rung_restores_safe(base):
     assert "escalate" in names(snap_dir)
     assert worker.read_text() == worker_src("v1", base)
     assert sup.state == "running"
-    sup.stop()
 
 
 def test_bad_v2_older_v1(base):
@@ -163,7 +173,6 @@ def test_bad_v2_older_v1(base):
     assert (base / "running.txt").read_text() == "v1"
     assert worker.read_text() == worker_src("v1", base)
     assert sup.state == "running"
-    sup.stop()
 
 
 def test_clean_rung_empties_clean_paths(base):
@@ -187,7 +196,6 @@ def test_clean_rung_empties_clean_paths(base):
     assert state.is_dir() and list(state.iterdir()) == []
     assert (outside / "keep").read_text() == "keep"
     assert sup.state == "running"
-    sup.stop()
 
 
 def test_all_bad_quarantine_reprobe_then_recovery(base):
@@ -217,7 +225,6 @@ def test_all_bad_quarantine_reprobe_then_recovery(base):
     assert sup.state == "running" and sup.status()["worker_status"] == "running"
     assert names(snap_dir).count("reprobe") >= 2
     assert sup.status()["recovery"]["engaged"] is False
-    sup.stop()
 
 
 def test_resume_on_same_rung_after_supervisor_restart(base):
@@ -283,5 +290,58 @@ def test_hold_mode_ladder_quarantine_reprobe_recovery(tmp_path):
         d = h.daemon()
         assert d and sup._proc.pid == d["pid"]
         assert "reprobe" in names(snap_dir)
+    finally:
+        h.stop_all()
+
+
+def test_committed_update_rearms_quarantine(base):
+    """A committed update is a deliberate change: it re-arms a quarantined ladder at once."""
+    (base / "blocker").write_text("x")
+    worker = base / "app" / "worker.py"
+    worker.write_text(worker_src("v1", base, blocker=True))
+    sup, snap_dir = make(base, {**FAST, "reprobe_interval": 60.0})
+    sup.start()
+    wait(lambda: sup.state == "quarantined", what="quarantined")
+    v2 = base / "v2.py"
+    v2.write_text(worker_src("v2", base))
+    assert sup.update(v2)["action"] == "commit"
+    assert names(snap_dir)[-1] == "rearm"
+    assert sup.state == "running" and sup.status()["worker_status"] == "running"
+    rec = sup.status()["recovery"]
+    assert rec["engaged"] is False and rec["rung"] == "restart"
+    assert rec["quarantined_since"] is None
+    wait(lambda: (base / "running.txt").exists(), what="v2 up")
+    assert (base / "running.txt").read_text() == "v2"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux subreaper and /proc")
+def test_hold_mode_superseded_incarnation_records_no_failure(tmp_path):
+    """An operator restart through the FIFO supersedes the incarnation: rebind, no ladder failure (F10)."""
+    h = ServiceHarness(tmp_path)
+    app = tmp_path / "app"
+    app.mkdir()
+    worker = app / "worker.py"
+    worker.write_text(worker_src("v1", tmp_path))
+    snap_dir = tmp_path / "snaps"
+    sup = Supervisor(
+        StubTransport(), SnapshotManager(snap_dir),
+        BootstrapLifecycle(h.run_dir, graceful_timeout=GRACEFUL, spawn_timeout=5.0),
+        worker_cmd=[sys.executable, str(worker)], worker_path=worker,
+        cooldown_seconds=0.1, recovery=dict(FAST),
+    )
+    h.supervisors.append(sup)
+    try:
+        sup.start()
+        old = sup._proc
+        gen = old.pinned_generation
+        new_pid = BootstrapHandle.attach(h.run_dir).restart(expect_generation=gen)
+        assert new_pid
+        wait(lambda: sup._proc is not old and sup._proc is not None, what="rebind")
+        assert old.superseded is True
+        assert sup._proc.pid == new_pid
+        time.sleep(1.0)  # several monitor ticks
+        assert events(snap_dir) == []
+        assert sup.status()["recovery"]["engaged"] is False
+        assert sup.status()["crash_count"] == 0 and sup.state == "running"
     finally:
         h.stop_all()
