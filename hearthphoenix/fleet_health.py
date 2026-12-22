@@ -126,3 +126,266 @@ def make_probe(spec: dict | None) -> Probe:
 def run_probe(spec: dict | None, service_dir: Path) -> HealthResult:
     """Evaluate *spec* against *service_dir* (see :func:`make_probe`)."""
     return make_probe(spec)(Path(service_dir))
+
+
+# ---------------------------------------------------------------------------
+# FleetHealthLoop core (fleet spec 4.5, spec_v1.0.0 5.2.1 / 5.2.14)
+# ---------------------------------------------------------------------------
+
+import json  # noqa: E402
+import signal  # noqa: E402
+import threading  # noqa: E402
+import uuid  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
+from typing import TYPE_CHECKING, Any  # noqa: E402
+
+from . import lockfile  # noqa: E402
+from .health import HealthCheck  # noqa: E402
+
+if TYPE_CHECKING:
+    from .fleet import FleetManager
+
+WATCH_LOCK = "watch.lock"
+HEALTH_FILE = "health.json"
+META_FILE = "meta.json"
+STATE_FILE = "state.json"
+
+Check = HealthCheck | Callable[[], HealthResult]
+
+
+class WatchLockError(RuntimeError):
+    """Another live FleetHealthLoop holds this fleet root's watch.lock."""
+
+
+def read_json_file(path: Path) -> dict | None:
+    """Parse *path* as a JSON object; missing/corrupt reads as None + warning."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        logger.warning("%s unreadable (%s); treating as absent", path, exc)
+        return None
+    if not isinstance(data, dict):
+        logger.warning("%s is not a JSON object; treating as absent", path)
+        return None
+    return data
+
+
+def write_health(service_dir: Path, record: dict) -> None:
+    """Atomically write *record* to ``service_dir/health.json``."""
+    service_dir = Path(service_dir)
+    path = service_dir / HEALTH_FILE
+    tmp = service_dir / f".{HEALTH_FILE}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(record, fh, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.rename(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+_HEALTH_STATUSES = ("healthy", "unhealthy", "degraded")
+
+
+def read_health(service_dir: Path) -> dict | None:
+    """The service's health.json, or None (not watched) if absent/corrupt."""
+    data = read_json_file(Path(service_dir) / HEALTH_FILE)
+    if data is None:
+        return None
+    if data.get("status") not in _HEALTH_STATUSES:
+        logger.warning("%s/%s has invalid status %r; treating as absent",
+                       service_dir, HEALTH_FILE, data.get("status"))
+        return None
+    return data
+
+
+@dataclass
+class Observation:
+    """What one tick observed for one service (reconcile-on-connect)."""
+
+    name: str
+    service_dir: Path
+    meta: dict | None
+    state: dict | None
+    respawn: str | None
+    generation: int
+    bootstrap_alive: bool
+    daemon_alive: bool
+    source: str  # "programmatic" | "declarative" | "default"
+    result: HealthResult
+
+
+class FleetHealthLoop:
+    """Watch every service of a :class:`FleetManager` and write health.json.
+
+    ``run()`` blocks, ticking at most every *interval* seconds (a minimum:
+    probes run sequentially, so slow probes stretch the tick). Each tick
+    re-enumerates ``fleet.services()`` and re-reads each ``meta.json`` and
+    ``state.json``. ``stop()`` (or SIGTERM/SIGINT in the main thread) ends
+    ``run()`` cleanly. Only one loop per fleet root runs: ``watch.lock`` in
+    the root is claimed with a per-instance token.
+    """
+
+    def __init__(self, fleet: FleetManager, interval: float = 10.0,
+                 unhealthy_threshold: int = 3, grace: float = 30.0,
+                 crash_threshold: int = 3, crash_window: float = 600.0) -> None:
+        if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval <= 0:
+            raise ValueError(f"interval must be a positive float, got {interval!r}")
+        self.fleet = fleet
+        self.interval = float(interval)
+        self.unhealthy_threshold = unhealthy_threshold
+        self.grace = float(grace)
+        self.crash_threshold = crash_threshold
+        self.crash_window = float(crash_window)
+        self.token = lockfile.new_token()
+        self._checks: dict[str, Check] = {}
+        self._stop = threading.Event()
+        self._failures: dict[str, int] = {}
+        self._generations: dict[str, int] = {}
+        self._lock_held = False
+
+    # -- configuration ----------------------------------------------------
+
+    @property
+    def lock_path(self) -> Path:
+        return Path(self.fleet.root) / WATCH_LOCK
+
+    def register(self, name: str, check: Check) -> None:
+        """Programmatic check for *name*; overrides meta.json and default."""
+        if not (isinstance(check, HealthCheck) or callable(check)):
+            raise ValueError(f"check for {name!r} must be a HealthCheck or callable, got {check!r}")
+        self._checks[name] = check
+
+    def unregister(self, name: str) -> None:
+        self._checks.pop(name, None)
+
+    # -- lock -------------------------------------------------------------
+
+    def acquire(self) -> None:
+        """Claim watch.lock; raise WatchLockError if another loop holds it."""
+        if not lockfile.claim(self.lock_path, lockfile.current_procid(), self.token):
+            raise WatchLockError(f"another health loop holds {self.lock_path}")
+        self._lock_held = True
+
+    def release(self) -> None:
+        if self._lock_held:
+            lockfile.release(self.lock_path, self.token)
+            self._lock_held = False
+
+    # -- per-service evaluation ------------------------------------------
+
+    def _select_check(self, name: str, service_dir: Path,
+                      meta: dict | None) -> tuple[str, Callable[[], HealthResult]]:
+        prog = self._checks.get(name)
+        if prog is not None:
+            fn = prog.check if isinstance(prog, HealthCheck) else prog
+            return "programmatic", fn
+        spec = meta.get("health") if meta else None
+        if spec:
+            try:
+                probe = make_probe(spec)
+            except ValueError as exc:
+                logger.warning("service %s: invalid health spec (%s); using pid probe",
+                               name, exc)
+                return "default", lambda: probe_pid(service_dir)
+            return "declarative", lambda: probe(service_dir)
+        return "default", lambda: probe_pid(service_dir)
+
+    def observe(self, name: str) -> Observation:
+        """Read meta/state afresh and run *name*'s check (never raises)."""
+        service_dir = Path(self.fleet.root) / name
+        meta = read_json_file(service_dir / META_FILE)
+        state = read_json_file(service_dir / STATE_FILE)
+        gen = state.get("generation", 0) if state else 0
+        if isinstance(gen, bool) or not isinstance(gen, int):
+            gen = 0
+        respawn = state.get("respawn") if state else None
+        try:
+            handle = BootstrapHandle.attach(service_dir)
+            b_alive = handle.bootstrap_alive()
+            d_alive = handle.daemon_alive()
+        except Exception as exc:  # noqa: BLE001 - robust read
+            logger.warning("service %s: liveness read failed: %s", name, exc)
+            b_alive = d_alive = False
+        source, fn = self._select_check(name, service_dir, meta)
+        try:
+            result = fn()
+            if not isinstance(result, HealthResult):
+                raise TypeError(f"check returned {result!r}, not HealthResult")
+        except Exception as exc:  # noqa: BLE001 - a failing check is unhealthy
+            logger.warning("service %s: %s check raised %s", name, source, exc)
+            result = HealthResult(status=HealthStatus.UNHEALTHY,
+                                  message=f"check raised: {exc}")
+        return Observation(name, service_dir, meta, state, respawn, gen,
+                           b_alive, d_alive, source, result)
+
+    def handle(self, obs: Observation) -> dict:
+        """Fold *obs* into counters and write health.json; returns the record.
+
+        Policy (threshold restarts, grace, crash loop, degraded) extends this.
+        """
+        name = obs.name
+        if self._generations.get(name) != obs.generation:
+            self._generations[name] = obs.generation
+            self._failures[name] = 0
+        healthy = obs.result.status == HealthStatus.HEALTHY
+        self._failures[name] = 0 if healthy else self._failures.get(name, 0) + 1
+        record = {
+            "status": "healthy" if healthy else "unhealthy",
+            "consecutive_failures": self._failures[name],
+            "last_check": time.time(),
+            "generation": obs.generation,
+        }
+        write_health(obs.service_dir, record)
+        return record
+
+    def tick(self) -> dict[str, dict]:
+        """One pass over the current services; returns written records."""
+        out: dict[str, dict] = {}
+        try:
+            names = self.fleet.services()
+        except Exception as exc:  # noqa: BLE001 - missing root etc.
+            logger.warning("service enumeration failed: %s", exc)
+            return out
+        for name in names:
+            if self._stop.is_set():
+                break
+            try:
+                out[name] = self.handle(self.observe(name))
+            except Exception as exc:  # noqa: BLE001 - never crash the loop
+                logger.warning("service %s: tick failed: %s", name, exc)
+        return out
+
+    # -- run loop ----------------------------------------------------------
+
+    def stop(self) -> None:
+        """Ask ``run()`` to return after the current probe."""
+        self._stop.set()
+
+    def run(self) -> None:
+        """Claim watch.lock and tick until stop() or SIGTERM/SIGINT."""
+        self.acquire()
+        previous: dict[int, Any] = {}
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                previous[sig] = signal.signal(sig, lambda *_: self._stop.set())
+        try:
+            while not self._stop.is_set():
+                started = time.monotonic()
+                self.tick()
+                remaining = self.interval - (time.monotonic() - started)
+                if remaining > 0:
+                    self._stop.wait(remaining)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+            self.release()
+            logger.info("health loop on %s stopped", self.fleet.root)
