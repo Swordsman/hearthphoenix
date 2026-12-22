@@ -234,3 +234,13 @@ Each implementation task ships its own tests (unit tests, plus integration tests
 - For the high-risk chunks (bootstrap mechanism, lifecycle adoption, worker endpoints, wrapper admission/health), an adversarial tester writes extra tests from the work order's contract alone, without reading the implementation.
 - A final code review of the whole diff (correctness focus) runs before the PR is opened.
 - The final report states which results are independently verified and which are self-graded only.
+
+## Added scope (executor decision 2026-12-22, logged for owner review)
+
+The same audit applies to places that still stop and wait for a person (spec 5.2.17 principles, mission invariant "No runtime step waits on a human"). Found while building the ladders; fix each here:
+
+1. `Supervisor.update()` rollback-failed path: when the rollback and the cold restart both fail it sets started False and state degraded, and nothing retries. Hand that outcome to the Supervisor's recovery ladder (record a failure and let the monitor's ladder continue: rollback, older, clean, quarantine with reprobe). The update result keeps its documented shape (`tests/test_supervisor_ops.py::test_rollback_failed_shape`); only what happens afterwards changes. Add a test that the worker is brought back (or quarantined with a reprobe scheduled) without any further call.
+2. `hearthphoenix/wrappers/daemon_wrapper.py` has its own terminal `unrecoverable` state. Replace the terminal stop with the recovery engine (`hearthphoenix/recovery.py`) in the same spirit: escalate, quarantine with reprobe, re-arm on a deliberate change. Keep the wrapper's public state names documented; `unrecoverable` is no longer emitted (use `quarantined`).
+3. `hearthphoenix/mcp_server.py` `McpWorkerServer.handle`: a line that parses as JSON but is not an object (for example `[1]` or `5`) raises and ends the serve loop. Answer it with JSON-RPC error -32600 and keep serving, then remove the now-redundant override in `hearthphoenix/herd.py` `HerdServer`. Add tests for `hearthphoenix mcp MODULE:CLASS` servers.
+
+Owned artifacts for the added scope: `hearthphoenix/supervisor.py (rollback-failed path)`, `hearthphoenix/wrappers/daemon_wrapper.py`, `hearthphoenix/mcp_server.py (handle)`, `hearthphoenix/herd.py (remove override)`, `tests/test_no_human_wait.py`.
