@@ -105,28 +105,35 @@ def test_daemon_crash_respawns(bootstrap_proc):
     assert st["last_exit"]["generation"] == 1
 
 
-def test_stop_command_exits_cleanly(bootstrap_proc):
+def test_stop_command_stops_daemon_bootstrap_stays(bootstrap_proc):
     proc, fifo, state = bootstrap_proc
     st = _read_state(state, lambda s: s["daemon"])
     daemon_pid = st["daemon"]["pid"]
     _send(fifo, {"cmd": "stop"})
-    assert proc.wait(timeout=10) == 0
+    st = _read_state(state, lambda s: s["status"] == "stopped")
+    assert st["held_exit"] is None and proc.poll() is None
     with pytest.raises(ProcessLookupError):
         os.kill(daemon_pid, 0)
-    st = json.loads(state.read_text())
-    assert st["status"] == "stopped" and st["held_exit"] is None
+    proc.terminate()
+    assert proc.wait(timeout=10) == 0
 
 
 def test_spawn_command(bootstrap_proc, tmp_path):
+    """F2: spawn is a no-op while running; after stop it starts the daemon."""
     _, fifo, state = bootstrap_proc
     _read_state(state, lambda s: s["daemon"])
     marker = tmp_path / "spawned.txt"
-    _send(fifo, {"cmd": "spawn",
-                 "argv": [sys.executable, "-c",
-                          f"open({str(marker)!r}, 'w').write('hi')"]})
+    argv = [sys.executable, "-c",
+            f"open({str(marker)!r}, 'w').write('hi')\n" + DAEMON]
+    _send(fifo, {"cmd": "spawn", "argv": argv})
+    _send(fifo, {"cmd": "stop"})
+    _read_state(state, lambda s: s["status"] == "stopped")
+    assert not marker.exists()
+    _send(fifo, {"cmd": "spawn", "argv": argv})
+    st = _read_state(state, lambda s: s["status"] == "running"
+                     and s["generation"] == 2)
+    assert st["argv"] == argv
     deadline = time.monotonic() + 10
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert marker.read_text() == "hi"
-    # spawned child gets reaped by the bootstrap, not left as a zombie
-    _read_state(state, lambda s: s["reaped"])

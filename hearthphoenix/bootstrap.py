@@ -7,10 +7,20 @@ daemon can be killed and replaced without collapsing its process tree.
 
 Run as: ``python -m hearthphoenix.bootstrap --fifo PATH --state PATH -- CMD...``
 
-Commands (newline-delimited JSON written to the FIFO):
-    {"cmd": "restart"}                — cycle the daemon (SIGTERM → SIGKILL)
-    {"cmd": "stop"}                   — stop daemon and exit the bootstrap
-    {"cmd": "spawn", "argv": [...]}   — fork+exec a child owned by the bootstrap
+Commands (newline-delimited UTF-8 JSON objects, each line < 4096 bytes,
+written to the FIFO; every command takes optional ``expect_generation``
+and is a logged no-op when it differs from the current generation):
+    {"cmd": "restart"}  running: group-kill then spawn; held-dead/stopped: spawn
+    {"cmd": "stop"}     running: group-kill, record stopped; otherwise no-op
+    {"cmd": "spawn", "argv": [...]?}
+                        running: warn, no-op; held-dead/stopped: spawn (a
+                        given argv replaces the stored daemon argv)
+Malformed or oversized lines are discarded with a warning. The bootstrap
+itself exits on SIGTERM/SIGINT.
+
+The daemon environment is fixed at launch: the launch env plus
+``HEARTH_PHOENIX_BOOTSTRAP_FIFO`` and ``HEARTH_PHOENIX_BOOTSTRAP_STATE``;
+the daemon runs with stdin on /dev/null.
 """
 
 from __future__ import annotations
@@ -40,6 +50,12 @@ REAPED_CAP = 100
 
 STATUSES = ("running", "held-dead", "stopped", "backoff")
 RESPAWN_MODES = ("auto", "hold")
+
+#: POSIX PIPE_BUF: every FIFO command line must be shorter than this.
+PIPE_BUF = 4096
+FIFO_ENV = "HEARTH_PHOENIX_BOOTSTRAP_FIFO"
+STATE_ENV = "HEARTH_PHOENIX_BOOTSTRAP_STATE"
+FIFO_COMMANDS = ("restart", "stop", "spawn")
 
 
 def env_hash(env: dict[str, str]) -> str:
@@ -111,6 +127,10 @@ class Bootstrap:
         self.config_hash = config_hash
         self.launch_env = dict(os.environ if launch_env is None else launch_env)
         self.launch_env_hash = env_hash(self.launch_env)
+        # Fixed daemon env: reused unchanged by every respawn.
+        self.daemon_env = dict(self.launch_env)
+        self.daemon_env[FIFO_ENV] = str(self.fifo_path.absolute())
+        self.daemon_env[STATE_ENV] = str(self.state_path.absolute())
         self.daemon_pid: int | None = None
         self.daemon: dict | None = None
         self.status = "stopped"
@@ -198,13 +218,24 @@ class Bootstrap:
     # -- process management ---------------------------------------------
 
     def _fork_exec(self, argv: list[str]) -> int:
-        """Fork+exec *argv*; in a new session when ``_new_session`` is set."""
+        """Fork+exec *argv*; in a new session when ``_new_session`` is set.
+
+        The daemon (``_new_session`` set) execs with exactly the fixed
+        ``daemon_env`` and stdin on /dev/null.
+        """
         new_session = self._new_session
+        env = self.daemon_env if new_session else None
         pid = os.fork()
         if pid == 0:  # child
             try:
                 if new_session:
                     os.setsid()
+                if env is not None:
+                    devnull = os.open(os.devnull, os.O_RDONLY)
+                    os.dup2(devnull, 0)
+                    if devnull != 0:
+                        os.close(devnull)
+                    os.execvpe(argv[0], argv, env)
                 os.execvp(argv[0], argv)
             except OSError:
                 os._exit(127)
@@ -325,22 +356,89 @@ class Bootstrap:
 
     # -- command handling ------------------------------------------------
 
-    def _handle(self, line: str) -> None:
+    def _running(self) -> bool:
+        return self.status == "running" and self.daemon_pid is not None
+
+    def _handle(self, raw: bytes | str) -> None:
+        """Apply one FIFO line per the command x state matrix.
+
+        Malformed lines (not UTF-8, not JSON, not an object, unknown
+        command, bad fields) and lines of PIPE_BUF bytes or more are
+        discarded with a warning; nothing here raises.
+        """
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8", "surrogateescape")
+        if len(raw) >= PIPE_BUF:
+            logger.warning("discarding oversized FIFO line (%d bytes)", len(raw))
+            return
         try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            logger.warning("bad command: %r", line)
+            msg = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            logger.warning("discarding malformed FIFO line: %r", raw[:200])
+            return
+        if not isinstance(msg, dict):
+            logger.warning("discarding non-object FIFO line: %r", raw[:200])
             return
         cmd = msg.get("cmd")
+        if cmd not in FIFO_COMMANDS:
+            logger.warning("discarding unknown FIFO command: %r", cmd)
+            return
+        expect = msg.get("expect_generation")
+        if expect is not None:
+            if not isinstance(expect, int) or isinstance(expect, bool):
+                logger.warning("discarding %s: bad expect_generation %r",
+                               cmd, expect)
+                return
+            if expect != self.generation:
+                logger.info("%s ignored: expect_generation %d != current %d",
+                            cmd, expect, self.generation)
+                return
+        argv = msg.get("argv")
+        if cmd == "spawn" and argv is not None and not (
+                isinstance(argv, list) and argv
+                and all(isinstance(a, str) for a in argv)):
+            logger.warning("discarding spawn: argv must be a non-empty list "
+                           "of strings: %r", argv)
+            return
         if cmd == "restart":
-            self._kill_daemon()
+            if self._running():
+                self._kill_daemon()
             self._spawn_daemon()
         elif cmd == "stop":
-            self._stopping = True
-        elif cmd == "spawn" and isinstance(msg.get("argv"), list):
-            self._fork_exec([str(a) for a in msg["argv"]])
-        else:
-            logger.warning("unknown command: %r", msg)
+            if not self._running():
+                logger.info("stop ignored: daemon not running (%s)", self.status)
+                return
+            self._kill_daemon()
+            self.status = "stopped"
+            self._write_state()
+        else:  # spawn
+            if self._running():
+                logger.warning("spawn ignored: daemon already running")
+                return
+            if argv is not None:
+                self.daemon_cmd = list(argv)
+            self._spawn_daemon()
+
+    def _feed(self, buf: bytes, data: bytes, discarding: bool
+              ) -> tuple[bytes, bool]:
+        """Split FIFO bytes into lines; drop any line reaching PIPE_BUF."""
+        buf += data
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if discarding:
+                discarding = False
+                logger.warning("discarded tail of oversized FIFO line")
+                continue
+            if line.strip():
+                try:
+                    self._handle(line)
+                except Exception:  # never escape run()
+                    logger.exception("FIFO command failed: %r", line[:200])
+        if len(buf) >= PIPE_BUF:
+            logger.warning("discarding oversized FIFO line (>= %d bytes)",
+                           PIPE_BUF)
+            buf, discarding = b"", True
+        return buf, discarding
 
     # -- main loop --------------------------------------------------------
 
@@ -372,6 +470,7 @@ class Bootstrap:
         os.set_inheritable(fifo_fd, False)
         self._spawn_daemon()
         buf = b""
+        discarding = False
         while not self._stopping:
             try:
                 ready, _, _ = select.select([fifo_fd, self._sig_r], [], [], 1.0)
@@ -387,11 +486,7 @@ class Bootstrap:
                 if fd == self._sig_r:
                     self._reap()
                 else:
-                    buf += data
-                    while b"\n" in buf:
-                        line, buf = buf.split(b"\n", 1)
-                        if line.strip():
-                            self._handle(line.decode())
+                    buf, discarding = self._feed(buf, data, discarding)
             self._reap()
         self._kill_daemon()
         self.status = "stopped"
