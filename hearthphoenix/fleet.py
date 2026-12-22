@@ -29,9 +29,13 @@ import uuid
 from pathlib import Path
 from typing import Dict, List
 
+from . import lockfile
 from .bootstrap_handle import BootstrapError, BootstrapHandle
 from .bootstrap import read_state
-from .fleet_health import META_FILE, read_health, read_json_file
+from .bootstrap_lifecycle import OWNER_LOCK_NAME
+from .fleet_health import (META_FILE, FleetHealthLoop, Observation,
+                           read_health, read_json_file)
+from .health import HealthResult, HealthStatus
 from .procid import same_process
 
 logger = logging.getLogger(__name__)
@@ -194,20 +198,191 @@ class FleetManager:
         return handle
 
     def restart(self, name: str, timeout: float = 10.0) -> int:
-        """Cycle *name*'s daemon; returns the new daemon pid."""
-        pid = self.get(name).restart(timeout=timeout)
-        assert pid is not None
+        """Cycle *name*'s daemon; returns the new daemon pid.
+
+        With a live bootstrap this is a FIFO ``restart`` (a stopped daemon
+        is spawned). With a dead bootstrap (for example after ``stop()``)
+        the service is resurrected from its ``meta.json`` resurrection
+        record through the health loop's resurrection path, so stop then
+        restart works. Raises BootstrapError when there is no usable
+        resurrection record or no daemon comes up within *timeout*.
+        """
+        handle = self._live_handle(name)
+        if handle is not None:
+            pid = handle.restart(timeout=timeout)
+        else:
+            pid = self._resurrect(name, timeout)
+        if pid is None:
+            raise BootstrapError(f"restart of {name!r} produced no daemon pid")
         return pid
 
-    def stop(self, name: str, timeout: float = 15.0) -> None:
-        """Stop *name*'s daemon and end its bootstrap."""
-        self.get(name).shutdown(timeout=timeout)
+    def stop(self, name: str, keep_bootstrap: bool = False,
+             timeout: float = 15.0) -> None:
+        """Stop one service.
+
+        Default: FIFO ``exit``, which stops the daemon and ends the
+        bootstrap (returns once the bootstrap is gone). With
+        *keep_bootstrap* true: FIFO ``stop``, which stops the daemon and
+        keeps the bootstrap alive with status ``stopped`` (a later
+        ``restart`` spawns the daemon again). Either way ``restart(name)``
+        brings the service back. Raises BootstrapError on timeout or when
+        the bootstrap is not listening.
+        """
+        handle = self._live_handle(name) or self.get(name)
+        if keep_bootstrap:
+            st = read_state(handle.state_path) or {}
+            if st.get("status") == "stopped":
+                return
+            handle.stop(timeout=timeout)
+        else:
+            handle.shutdown(timeout=timeout)
 
     def stop_all(self, timeout: float = 15.0) -> None:
+        """EMERGENCY stop: end every service in no particular order.
+
+        Unordered: priority, group and policy owners are ignored. For a
+        normal ordered shutdown (ascending priority, supervisors before
+        the workers they own) use ``shutdown()``. Sends FIFO ``exit`` to
+        every live bootstrap and waits up to *timeout* seconds for each;
+        a failure does not stop the sweep, and BootstrapError naming the
+        failed services is raised at the end.
+        """
+        failed: Dict[str, str] = {}
         for name in self.services():
-            handle = self.get(name)
-            if handle.bootstrap_alive():
+            try:
+                handle = self._live_handle(name)
+                if handle is not None:
+                    handle.shutdown(timeout=timeout)
+            except (BootstrapError, OSError) as exc:
+                logger.warning("stop_all: %s failed: %s", name, exc)
+                failed[name] = str(exc)
+        if failed:
+            raise BootstrapError(f"stop_all: services failed to stop: {failed}")
+
+    def shutdown(self, timeout: float = 15.0) -> dict:
+        """ORDERED shutdown: stop every service one at a time, in order.
+
+        Order: ascending priority (priority 0 stops first; higher means
+        more foundational and stops last), ties broken by service name.
+        Group never affects the order. Hold-mode services whose
+        ``owner.lock`` names a live process (a policy owner such as a
+        Supervisor is attached) go after all other services, again by
+        ascending priority then name, so the owner stops before the worker
+        it owns. Each live bootstrap gets FIFO ``exit`` and up to *timeout*
+        seconds to exit. For an immediate unordered emergency stop use
+        ``stop_all()``.
+
+        Returns ``{"order": [...], "stopped": [...], "skipped": [...]}``:
+        every known service in stop order, those actually stopped, and
+        those with no live bootstrap. A failure does not stop the sweep;
+        BootstrapError naming the failed services is raised at the end.
+        """
+        order = self._shutdown_order()
+        stopped: List[str] = []
+        skipped: List[str] = []
+        failed: Dict[str, str] = {}
+        for name in order:
+            try:
+                handle = self._live_handle(name)
+                if handle is None:
+                    skipped.append(name)
+                    continue
                 handle.shutdown(timeout=timeout)
+                stopped.append(name)
+            except (BootstrapError, OSError) as exc:
+                logger.warning("shutdown: %s failed: %s", name, exc)
+                failed[name] = str(exc)
+        if failed:
+            raise BootstrapError(f"shutdown: services failed to stop: {failed}")
+        return {"order": order, "stopped": stopped, "skipped": skipped}
+
+    def health_all(self) -> Dict[str, dict | None]:
+        """Latest health result of every known service, keyed by name.
+
+        Each value is that service's ``health.json`` as written by the
+        health loop (status, consecutive_failures, last_check, generation),
+        or None when the service is not watched (no health.json) or the
+        file is missing, corrupt or invalid. Health is never fabricated:
+        an unwatched service is None, not healthy. Never raises.
+        """
+        out: Dict[str, dict | None] = {}
+        try:
+            names = self.services()
+        except OSError as exc:
+            logger.warning("health_all: cannot enumerate %s: %s", self.root, exc)
+            return out
+        for name in names:
+            out[name] = read_health(self.root / name)
+        return out
+
+    # -- shutdown ordering and resurrection --------------------------------
+
+    def _shutdown_order(self) -> List[str]:
+        """Known services sorted by (owned hold-mode last, priority, name)."""
+        return sorted(self.services(), key=self._shutdown_key)
+
+    def _shutdown_key(self, name: str) -> tuple[bool, int, str]:
+        run_dir = self.root / name
+        meta = read_json_file(run_dir / META_FILE) or {}
+        priority = meta.get("priority", 0)
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            logger.warning("service %s: invalid priority %r; using 0",
+                           name, priority)
+            priority = 0
+        return (self._owned_hold(name, meta), priority, name)
+
+    def _owned_hold(self, name: str, meta: dict) -> bool:
+        """True for a hold-mode service whose owner.lock names a live procid."""
+        st = read_state(self.root / name / "state.json") or {}
+        respawn = st.get("respawn") or meta.get("respawn")
+        if respawn != "hold":
+            return False
+        record = lockfile.read_lock(self.root / name / OWNER_LOCK_NAME)
+        return record is not None and not lockfile.is_stale(record)
+
+    def _live_handle(self, name: str) -> BootstrapHandle | None:
+        """A handle whose bootstrap is alive, or None (KeyError if unknown).
+
+        A cached launched handle whose process exited may have been
+        replaced by a resurrected bootstrap; the run dir is re-attached.
+        """
+        handle = self.get(name)
+        if handle.bootstrap_alive():
+            return handle
+        if handle.proc is not None:
+            fresh = BootstrapHandle.attach(handle.state_path.parent)
+            if fresh.bootstrap_alive():
+                self._handles[name] = fresh
+                return fresh
+        return None
+
+    def _resurrect(self, name: str, timeout: float) -> int | None:
+        """Relaunch a dead bootstrap from meta.json (health-loop code path)."""
+        run_dir = self.root / name
+        meta = read_json_file(run_dir / META_FILE)
+        state = read_state(run_dir / "state.json")
+        gen = (state or {}).get("generation", 0)
+        if isinstance(gen, bool) or not isinstance(gen, int):
+            gen = 0
+        if state is not None and state.get("status") == "stopped":
+            # The bootstrap group-killed its daemon before recording
+            # 'stopped'; do not signal a pgid that may have been reused.
+            state = {k: v for k, v in state.items() if k != "daemon"}
+        obs = Observation(
+            name, run_dir, meta, state, (state or {}).get("respawn"), gen,
+            False, False, "default",
+            HealthResult(status=HealthStatus.UNHEALTHY,
+                         message="bootstrap dead; restart requested"))
+        loop = FleetHealthLoop(self)  # never run: watch.lock is not claimed
+        loop._resurrect(obs)
+        handle = loop.relaunched.get(name)
+        if handle is None:
+            raise BootstrapError(
+                f"cannot restart {name!r}: bootstrap dead and resurrection "
+                f"from {run_dir / META_FILE} failed")
+        self._handles[name] = handle
+        handle.wait_for_generation(gen + 1, timeout=timeout)
+        return handle.daemon_pid
 
     # -- discovery & status ----------------------------------------------
 
