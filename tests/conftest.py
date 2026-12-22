@@ -95,3 +95,42 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
     if lines:
         terminalreporter.section("leak guard", red=True)
         terminalreporter.write_line("leaked processes (killed):\n" + lines)
+
+
+TEST_TAG_ENV = "HEARTH_PHOENIX_TEST_TAG"
+
+
+@pytest.fixture
+def reap_test_processes(monkeypatch):
+    """Tag every process started during one test and SIGKILL survivors at teardown.
+
+    Catches daemons and spawned children orphaned when a test kills its
+    bootstrap (they get reparented away, so killing the bootstrap alone
+    leaves them running).
+    """
+    tag = uuid.uuid4().hex
+    monkeypatch.setenv(TEST_TAG_ENV, tag)
+    yield
+    if not _guard_active():
+        return
+    needle = f"{TEST_TAG_ENV}={tag}".encode()
+    import time
+    for _ in range(3):
+        pids = []
+        for name in os.listdir("/proc"):
+            if not name.isdigit() or int(name) == os.getpid():
+                continue
+            try:
+                with open(f"/proc/{name}/environ", "rb") as fh:
+                    if needle in fh.read().split(b"\0"):
+                        pids.append(int(name))
+            except OSError:
+                continue
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.1)

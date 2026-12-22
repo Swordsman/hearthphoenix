@@ -16,6 +16,12 @@ from hearthphoenix.bootstrap import set_child_subreaper
 pytestmark = pytest.mark.skipif(sys.platform != "linux",
                                 reason="subreaper is Linux-only")
 
+
+@pytest.fixture(autouse=True)
+def _reap(reap_test_processes):
+    """Kill every process this test started, orphans included."""
+    yield
+
 DAEMON = ("import signal, sys, time\n"
           "signal.signal(signal.SIGTERM, lambda s, f: sys.exit(0))\n"
           "while True: time.sleep(0.1)\n")
