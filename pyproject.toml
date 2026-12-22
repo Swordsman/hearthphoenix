@@ -38,4 +38,5 @@ timeout = 300
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "hard_kill: test deliberately SIGKILLs a bootstrap, so orphaned children are expected and reaped",
 ]
