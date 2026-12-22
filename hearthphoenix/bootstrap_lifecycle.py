@@ -22,6 +22,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import lockfile
 from .bootstrap_handle import BootstrapError, BootstrapHandle
 from .procid import same_process
 
@@ -202,3 +203,47 @@ class BootstrapProcessProxy:
                 late = immediate or now - start >= self.stop_timeout / 2
                 self._signal_group(st, signal.SIGKILL if late else signal.SIGTERM)
             time.sleep(self.poll_interval)
+
+
+OWNER_LOCK_NAME = "owner.lock"
+
+
+class OwnerLock:
+    """Single-policy-authority claim on a run_dir's ``owner.lock``.
+
+    Each instance carries its own uuid4 hex token (spec 5.2.14, F13), so a
+    second instance is refused while the first's procid is alive, even in the
+    same process. Staleness (owner procid dead) is the release mechanism: the
+    lock persists across worker termination and WorkerLifecycle stops;
+    :meth:`release_owner` and the registered atexit hook are best-effort only.
+    """
+
+    def __init__(self) -> None:
+        self.token: str = lockfile.new_token()
+        self.path: Path | None = None
+        self._atexit_registered = False
+
+    def claim_owner(self, run_dir: Path | str,
+                    procid: lockfile.Procid | None = None) -> None:
+        """Claim ``run_dir/owner.lock`` for *procid* (default: this process).
+
+        Raises:
+            BootstrapError: a live foreign owner (different token) holds it.
+        """
+        path = Path(run_dir) / OWNER_LOCK_NAME
+        pid_id = procid if procid is not None else lockfile.current_procid()
+        if not lockfile.claim(path, pid_id, self.token):
+            rec = lockfile.read_lock(path) or {}
+            raise BootstrapError(
+                f"{path} is owned by live pid {rec.get('pid')!r} "
+                f"(another policy authority holds this bootstrap)")
+        logger.info("claimed owner lock %s", path)
+        self.path = path
+        if not self._atexit_registered:
+            lockfile.release_at_exit(path, self.token)
+            self._atexit_registered = True
+
+    def release_owner(self) -> None:
+        """Best-effort delete of the lock if it still carries our token."""
+        if self.path is not None:
+            lockfile.release(self.path, self.token)
