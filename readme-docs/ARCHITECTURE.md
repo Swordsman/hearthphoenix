@@ -1,700 +1,464 @@
 # HearthPhoenix Architecture
 
-## 1. What Problem Does HearthPhoenix Solve?
+This document explains how the pieces fit and why. For signatures and file formats see
+[API.md](API.md); for walkthroughs see [USAGE.md](USAGE.md). Everything here describes the
+0.3.0 code.
 
-HearthPhoenix is a **process-level supervision and hotswap harness** for Python. It answers a specific operational problem:
+## 1. The problem
 
-> You have a long-running Python process that performs business logic. You want to update its source code without downtime, and you want a safety net if the update goes badly. You also want this to work with processes you don't control — external daemons that speak their own protocols.
+You run long-lived Python processes. You want to replace their code without downtime, you want
+a bad release to undo itself, and you want failures at 3 a.m. handled without anyone awake.
+Some of the processes are third-party daemons you cannot modify, and some must outlive the
+process that supervises them.
 
-Traditional approaches — restarting the process manually, writing ad-hoc watchdog scripts, hacking SIGTERM handlers — are fragile, inconsistent, and don't compose. HearthPhoenix provides a reusable, contract-driven framework where:
+HearthPhoenix's answer, in four parts:
 
-- An **immortal supervisor** process owns the lifecycle of a **disposable worker** child process.
-- Worker updates happen **transactionally**: snapshot the old version, start the new one, health-check it, and only commit if it's healthy. If the health check fails, the supervisor **rolls back** to the last-known-good snapshot automatically.
-- **Pluggable transports** decouple the supervisor from how it communicates with the worker — REST, Unix socket, file, pipe, or CLI.
-- A **contract/guarantee system** tells you, before you act, how safe each operation is — from "GUARANTEED" (we've verified this works) down to "NOT_SUPPORTED" (don't even try).
-- An **interface translation layer** wraps external daemons, exposing them through multiple frontend protocols (HTTP, socket, CLI, pipe) simultaneously while speaking the daemon's single native backend protocol.
-
----
-
-## 2. Two-Layer Architecture
-
-HearthPhoenix has two distinct but composable layers:
-
-### Layer 1: Supervisor/Worker System
-
-```
-┌──────────────────────────────────────────────┐
-│                  SUPERVISOR                   │
-│  (immortal parent, injection-based)           │
-│                                               │
-│  Owns:                                        │
-│  ├── Transport (pluggable comm channel)       │
-│  ├── SnapshotManager (versioned backups)      │
-│  ├── WorkerLifecycle (spawn/kill/await)       │
-│  ├── CrashLoopDetector (failure counting)     │
-│  ├── GuaranteeMatrix (per-op guarantees)      │
-│  └── health_check callable                    │
-│                    │                          │
-│               Transport                       │
-│                    │                          │
-│  ┌─────────────────▼────────────────────┐     │
-│  │              WORKER                   │     │
-│  │  (disposable child subprocess)        │     │
-│  │  - All business logic                 │     │
-│  │  - Optional WorkerApp SDK             │     │
-│  │  - Optional WorkerContract            │     │
-│  └───────────────────────────────────────┘     │
-└──────────────────────────────────────────────┘
-```
-
-The supervisor is **injection-based**: you construct it with a Transport, SnapshotManager, WorkerLifecycle, and health_check function. All of these can be swapped at runtime via `reconfigure()` without restarting the supervisor process.
-
-The worker is a **subprocess** — spawned, killed, and replaced. It never outlives a single update cycle. This is the key insight: by making the worker disposable, updates become "kill old, start new" rather than "modify in place."
-
-### Layer 2: Interface Translation / Wrapping
-
-```
-┌──────────────────────────────────────────────────────┐
-│                   DaemonWrapper                       │
-│  (top-level orchestrator for external daemons)        │
-│                                                       │
-│  Owns:                                                │
-│  ├── daemon lifecycle (WorkerLifecycle)               │
-│  ├── InterfaceRegistry (adapter directory)            │
-│  ├── TranslationEngine (message routing)              │
-│  └── FileHealthMonitor (optional, advisory)           │
-│                                                       │
-│  ┌─────────────────────────────────────────────────┐  │
-│  │           InterfaceRegistry                      │  │
-│  │                                                  │  │
-│  │  Frontends (expose to callers):                  │  │
-│  │  ├── HttpAdapter  :8080/health                   │  │
-│  │  ├── SocketAdapter /tmp/hp.sock                  │  │
-│  │  ├── CliAdapter                                  │  │
-│  │  └── PipeAdapter (stdin/stdout)                  │  │
-│  │               │                                  │  │
-│  │         TranslationEngine                        │  │
-│  │    (routes + translates messages)                │  │
-│  │               │                                  │  │
-│  │  Backend (connects to daemon):                   │  │
-│  │  └── SocketAdapter /tmp/anobios.sock             │  │
-│  └─────────────────────────────────────────────────┘  │
-│                                                       │
-│  ┌──────────────────┐                                 │
-│  │ EXTERNAL DAEMON   │   (process we don't control)   │
-│  │ (e.g., anobios)   │                                 │
-│  └──────────────────┘                                 │
-└──────────────────────────────────────────────────────┘
-```
-
-This layer exists because the supervisor/worker system assumes both sides agree on a transport at startup. External daemons don't — they have one native protocol, and you can't modify them. The wrapping layer:
-
-1. **Spawns and manages** the external daemon just like a worker.
-2. **Exposes multiple frontend interfaces** — HTTP for debugging, CLI for scripting, socket for another supervisor, pipe for programmatic use.
-3. **Translates** between each frontend's wire format and the daemon's backend protocol.
-4. **Supports passthrough** — when a frontend and backend use the same protocol, messages pass through without structural transformation.
-
-### How the Layers Relate
-
-The two layers are independent but share infrastructure:
-
-- `DaemonWrapper` uses `WorkerLifecycle` (same class the Supervisor uses) to spawn/kill the daemon.
-- `DaemonWrapper` is **not** a `Supervisor`. It doesn't do hotswap of the daemon (that's on you). It focuses on multi-interface exposure.
-- Both layers use the same health primitives: `HealthResult`, `HealthStatus`, `CrashLoopDetector`.
-- A future version could compose them: a `Supervisor` managing a `DaemonWrapper`-based worker that wraps an external daemon.
+- A **Supervisor** owns one **disposable worker** child process. Updates are transactional:
+  snapshot, swap, health-check, then commit or roll back to the last known good version.
+- **Pluggable transports** decouple the Supervisor from how health is asked: HTTP, Unix
+  socket, heartbeat file, pipe, or a command. The worker side answers through an endpoint
+  chosen from its environment.
+- An **autonomous recovery ladder** handles runtime failures: it classifies each failure,
+  escalates through different actions instead of repeating one, checkpoints every step, and
+  ends in a quarantine that reprobes on a schedule and re-arms itself. No path waits for a
+  person.
+- **Wrapping and fleet layers**: `DaemonWrapper` fronts an external daemon with several
+  protocols; a subreaper **bootstrap** owns each long-lived service's process tree, and a
+  **fleet** manages a directory of them with ordered shutdown and a health loop.
 
 ---
 
-## 3. How the Pieces Compose
+## 2. Layers
 
-### Construction Order
+### Layer 1: Supervisor and worker
 
+```text
+Supervisor (policy owner, injection-based)
+ ├── Transport ............ parent-side health client
+ ├── SnapshotManager ...... <name>.<timestamp> copies, `safe` symlink, promotion history
+ ├── Lifecycle ............ WorkerLifecycle (direct child) or BootstrapLifecycle (hold-mode bootstrap)
+ ├── Ladder ............... recovery state, persisted in <snapshot_dir>/recovery.json
+ ├── health_check ......... optional callable or HealthCheck (default: the transport)
+ └── contract verification  per-operation guarantee matrix
+        │
+        │ environment from transport.configure()
+        ▼
+Worker process (own session and process group)
+ └── WorkerApp ─ WorkerEndpoint (HttpEndpoint, SocketEndpoint, FileEndpoint, PipeEndpoint, NullEndpoint)
 ```
-Supervisor(
-    transport=SomeTransport(...),      # 1. How to talk to the worker
-    snapshot_manager=SnapshotManager(...), # 2. Where to store backups
-    lifecycle=WorkerLifecycle(...),    # 3. How to spawn/kill workers
-    health_check=my_health_fn,         # 4. How to check worker health
-    worker_cmd=["python", "worker.py"], # 5. What to run
-    worker_path="./worker.py",         # 6. What file to snapshot
-    crash_threshold=3,                 # 7. Crash loop sensitivity
-    crash_window=30.0,                 # 8. Crash loop time window
-    cooldown_seconds=10.0,             # 9. Cooldown between restarts
-)
+
+The Supervisor is built from injected parts, and `reconfigure()` swaps them without restarting
+the worker. The worker is always a subprocess: killed and replaced, never patched in place.
+
+Transports are clients only. A `RestTransport` does not start a server; the worker's
+`HttpEndpoint` does. The pairing is made through environment variables: the transport's
+`configure()` returns `HEARTH_PHOENIX_TRANSPORT` and its address, the lifecycle adds them to the
+worker's environment, and `endpoint_from_env()` in the worker builds the matching endpoint.
+
+### Layer 2: Daemon wrapping and translation
+
+```text
+DaemonWrapper
+ ├── WorkerLifecycle (default when manage_daemon=True) ── external daemon
+ ├── InterfaceRegistry
+ │     ├── frontends: HttpAdapter, SocketAdapter, PipeAdapter   (admission limit per frontend)
+ │     └── backend:   SocketAdapter | HttpAdapter | PipeAdapter | CliAdapter
+ ├── TranslationEngine (size limit, passthrough or registered transform, then backend.send)
+ ├── monitor thread (backend health -> running/degraded; daemon death -> recovery ladder)
+ └── FileHealthMonitor (optional, advisory)
 ```
 
-Every component is injected. Nothing is hardcoded. This is what makes `reconfigure()` possible — the supervisor is just a shell that orchestrates its injected dependencies.
+External daemons have one native protocol and cannot be changed. The wrapper starts the
+daemon, connects a backend adapter to it, and serves any number of frontends, routing each
+request through the translation engine. Same-protocol pairs pass through untouched; other
+pairs go through a transform registered for the pair (identity when none is registered). Each
+adapter serializes its own wire format.
 
-### Runtime Composition
+### Layer 3: Bootstrap and fleet
 
+```text
+FleetManager(root)                         FleetHealthLoop (one per root: watch.lock)
+ └── <root>/<service>/ (0700)               ├── probes each service (pid, heartbeat-file, cmd)
+      ├── control.fifo  <── commands         ├── writes health.json
+      ├── state.json    <── bootstrap        └── auto mode: recovery ladder per service
+      ├── meta.json, meta.history.json            (recovery.json, events.jsonl)
+      ├── bootstrap.log
+      └── Bootstrap (subreaper) ── daemon process group
 ```
-Supervisor.start()
+
+A bootstrap is deliberately trivial: it spawns the daemon in its own process group, reaps
+everything below it (`PR_SET_CHILD_SUBREAPER`), takes JSON commands from a FIFO, and writes
+`state.json` atomically. Because it outlives its daemon, a daemon can be killed and replaced,
+even by its own request, without its process tree collapsing or its supervisor losing track.
+Every incarnation gets a generation number that never decreases, and every command can be
+guarded with `expect_generation` (compare-and-swap), so two actors can never cycle the wrong
+incarnation.
+
+Respawn modes:
+
+- `auto`: the bootstrap respawns unrequested deaths itself, with exponential backoff (and a
+  long reprobe interval after many quick deaths). The fleet health loop adds the rest of the
+  ladder.
+- `hold`: a death stays `held-dead` until a policy owner decides. This is how a Supervisor
+  runs a worker under a bootstrap (`BootstrapLifecycle`): the Supervisor remains the only
+  restart authority, and its worker survives the Supervisor's own restarts.
+
+### How the layers relate
+
+- `DaemonWrapper` and `Supervisor` share `WorkerLifecycle`, the health types and the
+  recovery engine. A wrapper is not a Supervisor: it does not hotswap the daemon's code.
+- A Supervisor with `BootstrapLifecycle` sits on top of a bootstrap in `hold` mode.
+- A Supervisor (or `fleet watch`, or `herd`) can itself run as an `auto` fleet service. This
+  plain nesting is the meta-supervision story; there is no separate grandparent mechanism.
+
+---
+
+## 3. The hotswap flow
+
+```text
+update(source)
+  │  op lock held for the whole call
+  ├─ derive worker_path if unset (WARNING)
+  ├─ write update.intent
+  ├─ validate source (exists; .py compiles; directory has .py files)
+  ├─ snapshot worker_path (label pre-update)
+  ├─ state = updated; kill old worker (process group, 5 s grace)
+  ├─ replace worker_path with source (atomic)
+  ├─ spawn; health check (5 tries over 5 s)
   │
-  ├── Transport.on_supervisor_start()     # bind socket / start server
-  ├── Transport.configure() → env vars    # worker will read these
-  ├── WorkerLifecycle.spawn(cmd, config)  # subprocess.Popen
-  ├── WorkerLifecycle.await_healthy(fn)   # poll health via transport
-  │     └── health_check() → HealthResult
-  ├── Start monitor thread (daemon)       # watches PID + connectivity
-  └── Return
+  ├─ healthy ──► contract verification; snapshot (post-update); promote to safe;
+  │              re-arm the ladder; state = running; action = commit
+  │
+  └─ unhealthy ─► state = rolling_back; kill; restore safe; spawn; health check
+                   ├─ healthy ──► state = running; action = rollback
+                   └─ unhealthy ─► state = degraded; cold restart of worker_cmd
+                                    ├─ up ───► action = rollback-failed-recovered
+                                    └─ down ─► action = rollback-failed; the ladder takes over
+  finally: remove update.intent
 ```
 
-### The Contract/Guarantee Pipeline
-
-This is a multi-stage pipeline that runs at startup and after hotswap:
-
-```
-Stage 1: CapabilityScanner (AST analysis of worker.py)
-  Input: worker source code
-  Output: set of Capability enums found
-  Example: {SIGTERM_HANDLER, HEALTH_CHECK, WORKER_APP}
-
-Stage 2: GuaranteeMatrix (computation from capabilities)
-  Input: set of Capability enums
-  Output: per-operation guarantee levels
-  Example: {start: GUARANTEED, stop: GUARANTEED, health_check: GUARANTEED,
-            hotswap: GUARANTEED, rollback: GUARANTEED,
-            restart: GUARANTEED, state_transfer: NOT_SUPPORTED}
-
-Stage 3: WorkerContract verification (if worker declares contracts)
-  Input: WorkerContract subclass with @contract decorators
-  Output: VerificationReport (verified/unverified per operation)
-  Note: runs contracts in an isolated subprocess with a 5.0s timeout each
-
-Stage 4: DowngradeEngine (runtime failure handling)
-  Input: detected failure (e.g., health check timeout)
-  Output: downgraded guarantee for affected operation
-  Persists downgrade for the lifetime of this worker
-```
+If the Supervisor process dies mid-update, `update.intent` stays behind. The next `start()`
+sees it, resets the lifecycle (stopping an unvalidated incarnation under a bootstrap), restores
+the safe version over `worker_path` and only then spawns. Directory replacement is a rename
+dance through `<name>.hp-prev`, so a crash never leaves a half-copied worker.
 
 ---
 
-## 4. The Hotswap Flow (End to End)
+## 4. The recovery ladder
 
-`Supervisor.update(source_path)` is the flagship operation. Here is the exact sequence:
+Spec 5.2.17, owner decision 2026-12-22. Five principles:
 
-```
-1. VALIDATE
-   - Syntax-check the new source file (import or compile)
-   - If the file is invalid, raise immediately — nothing changes
+1. Make the best choice from what is observable.
+2. Never repeat the same failing action indefinitely; when an action fails, escalate to a
+   different one.
+3. Checkpoint, record and make reversible every recovery action.
+4. Sensible behavior needs no configuration; configuration may override or reorder.
+5. Emit events for whoever is watching, a person or an agent, and depend on none of them.
 
-2. SNAPSHOT
-   - SnapshotManager.snapshot(current_worker_path)
-   - Creates timestamped backup: .hearthphoenix/snapshots/worker-YYYYMMDD-HHMMSS/
-   - The current .safe pointer still points to the previous safe version
+### Classify, then climb
 
-3. STOP OLD WORKER
-   - WorkerLifecycle.kill(old_proc)
-   - Send SIGTERM, wait graceful_timeout (default 5.0s)
-   - If still alive, send SIGKILL
-   - Returns True if graceful, False if force-killed
+```text
+failure ──► classify ──► entry rung ──► rung available? ──► attempts left? ──► act
+                                         │ no                │ no
+                                         └──► rung_skipped ──┴──► next rung (escalate)
 
-4. START NEW WORKER
-   - Copy/use new source at worker_path
-   - WorkerLifecycle.spawn(cmd, config)
-   - New subprocess starts with transport env vars
-
-5. HEALTH CHECK
-   - WorkerLifecycle.await_healthy(health_check, timeout=10.0, retries=5)
-   - Polls health_check() via transport with backoff between retries
-   - Each poll: Transport.health_check(timeout) → HealthResult
-
-6. DECISION POINT
-   
-   IF HEALTHY:
-     ├── SnapshotManager.promote(new_snapshot)  # mark as .safe
-     ├── Run contract verification on new worker (if WorkerContract)
-     ├── Compute new guarantee matrix
-     └── Return {"success": True, "action": "commit", "health": HealthResult}
-   
-   IF UNHEALTHY:
-     ├── WorkerLifecycle.kill(new_proc)          # kill the bad worker
-     ├── SnapshotManager.restore(worker_path)    # restore .safe to path
-     ├── WorkerLifecycle.spawn(cmd, config)      # restart old worker
-     ├── WorkerLifecycle.await_healthy(fn)       # verify old worker is OK
-     └── Return {"success": False, "action": "rollback", "health": HealthResult}
-
-7. MONITOR
-   - The daemon monitor thread continues watching the (new or restored) worker
-   - If the worker dies unexpectedly: record crash → check crash loop → maybe escalate
+restart ──► rollback ──► older ──► clean ──► quarantine (always available)
 ```
 
-Key property: **steps 2-6 happen under a lock** so only one update can be in flight at a time. The monitor thread continues running throughout — it's not paused, but it won't interfere with a deliberate update.
+| Class | Rule | Entry rung | Why |
+|-------|------|------------|-----|
+| `not_found` | exit 126/127 or `ENOENT`/`EACCES` at spawn | `rollback` | restarting a missing binary is pointless |
+| `post_change` | within `post_change_window` of a deliberate change | `rollback` | the change is the likely cause |
+| `unhealthy` | alive but failing health | `restart` | |
+| `quick_death` | uptime under `quick_death` | `restart` | |
+| `late_death` | anything else | `restart` | |
+
+The ladder never moves down on a failure. `restart` gets `restart_tries` attempts (the host
+applies backoff), `older` one per older checkpoint up to `max_older`, the rest one each. A
+healthy run of `stable_after` seconds resets it (`recovered`). A deliberate change (a committed
+update, a relaunch with a new record, an operator restart) re-arms it (`rearm`), including out
+of quarantine.
+
+### Quarantine
+
+Quarantine stops spending effort without giving up: no worker runs, `quarantined_since` is
+recorded, and every `reprobe_interval` the host makes one trial from its last known good
+checkpoint. For `not_found` the trial is skipped (`reprobe_skipped`) until the command
+resolves again. A trial that stays healthy for `stable_after` recovers; one that fails waits for
+the next reprobe. This replaced the old terminal `unrecoverable` state, which stopped and waited
+for an operator who might never come.
+
+### Hosts
+
+| Host | Rungs | Checkpoints | State and events |
+|------|-------|-------------|------------------|
+| `Supervisor` | restart (spawn again), rollback (restore safe), older (earlier promoted snapshots), clean (empty `clean_paths`), quarantine (no worker; reprobe from safe) | snapshots and their promotion history | `<snapshot_dir>/recovery.json`, `events.jsonl` |
+| `FleetHealthLoop` (auto mode) | restart (bootstrap backoff plus CAS restart when alive but unhealthy), rollback (previous `meta.json` record), older (further history), clean (`clean_cmd`, fresh bootstrap), quarantine (CAS FIFO `stop`; reprobe with `spawn`) | `meta.history.json` (newest first, 5) | `<run dir>/recovery.json`, `events.jsonl` |
+| `DaemonWrapper` | restart only, then quarantine | none | in memory; events logged |
+| `Bootstrap` alone | its own backoff, switching to `--reprobe-interval` after 10 quick deaths or 3 exits 126/127 | none | `state.json` (`backoff`, `respawn_at`) |
+
+The ladder state persists, so a restarted host resumes on the same rung; a Supervisor whose
+persisted ladder is quarantined starts in quarantine instead of spawning. Commanded deaths are
+never failures: the bootstrap records `last_exit.cause` as `commanded` or `died`, and every
+reader that counts crashes counts only `died`.
+
+### Events and the hook
+
+Every decision emits events (`failure`, `escalate`, `rung_skipped`, `quarantine`, `reprobe`,
+`reprobe_skipped`, `recovered`, `rearm`) to `events.jsonl`, to the `hearthphoenix.recovery`
+logger, and, when `on_degraded` is configured, to a hook process started detached with the
+event in `HP_EVENT`. Nothing waits for the hook, and a hook that fails to start changes nothing.
 
 ---
 
-## 5. Contract & Guarantee System
+## 5. Missing settings never block
 
-### Philosophy
+Spec 5.2.18, owner decision 2026-12-22, for the whole codebase. A missing, unset or unusable
+setting is replaced by a sensible default chosen from context, with one WARNING naming the
+setting and the value chosen. `hearthphoenix/defaults.py` provides the private runtime directory
+(`${XDG_RUNTIME_DIR:-/tmp}/hearthphoenix-<uid>`, 0700, with an `mkdtemp` fallback), default
+socket and run-dir paths, and `number_setting()` for lenient numbers.
 
-The guarantee system answers: "Can I safely do X?" before you do it. It's opt-in and non-blocking — workers that don't participate still work fine, they just get lower guarantees.
+A hard error remains only where proceeding would itself do damage: launching a second copy of a
+live service, taking over a live owner's process, acting on the wrong incarnation (CAS
+mismatch), silently dropping a command the caller believes was sent (a FIFO line of 4096 bytes
+or more), breaking a declared contract, `update()` with no derivable worker path, and acting on
+a fleet without knowing which root.
 
-### Per-Operation Guarantee Levels
+---
 
-| Level | Meaning | Example |
-|-------|---------|---------|
-| `GUARANTEED` | We have verified this works | Worker declares `@contract("stop")`, verifier confirms SIGTERM handler works |
-| `BEST_EFFORT` | We think this will work but can't prove it | SIGTERM handler detected via AST but not verified at runtime |
-| `NOT_SUPPORTED` | We know this won't work | Worker has no health endpoint |
-| `UNKNOWN` | We haven't checked (yet) | Fresh worker, capability scan hasn't run |
+## 6. Contracts and guarantees
 
-### Operations Tracked
+### Per-operation guarantees
 
-| Operation | Requires for GUARANTEED | Always GUARANTEED? |
-|-----------|------------------------|---------------------|
-| `start` | Nothing | Yes |
-| `stop` | SIGTERM_HANDLER (verified) | No |
-| `restart` | SIGTERM_HANDLER (verified) | No |
-| `health_check` | HEALTH_CHECK endpoint (verified) | No |
-| `hotswap` | HEALTH_CHECK | No |
-| `rollback` | Nothing (snapshots always work) | Yes |
-| `state_transfer` | STATE_SERIALIZATION hooks (verified) | No |
+| Level | Meaning |
+|-------|---------|
+| `GUARANTEED` | proved: the declared method ran successfully in isolation (or the operation needs nothing, like `start` and `rollback`) |
+| `BEST_EFFORT` | expected to work, not proved (declared but failed, or no SIGTERM handler for `stop`) |
+| `NOT_SUPPORTED` | known not to work |
+| `UNKNOWN` | not checked (undeclared, decision C3) |
 
-### Declaration: WorkerContract
+Operations: `start`, `stop`, `restart`, `health_check`, `hotswap`, `rollback`,
+`state_transfer`.
 
-Workers opt in by subclassing `WorkerContract`:
+### Pipeline
+
+1. **Capability scan** (`CapabilityScanner`, AST, `def` and `async def`): what the source shows,
+   reported as `GuaranteeLevel` and capability lists in `status()`.
+2. **Matrix from capabilities** (`GuaranteeMatrix.compute`): detection only.
+3. **Verification** (`run_contract_verification`): for each operation declared with
+   `@contract`, a fresh subprocess imports the worker file and calls every registered method
+   with no arguments (5 s timeout). All must pass.
+4. **Downgrade** (`DowngradeEngine.apply`, stateless): named failures lower named operations.
+5. **Cache**: `~/.hearthphoenix/<sha256 of worker file>/verified_contracts.json`.
+
+The Supervisor runs steps 3 to 5 at start and after each committed update, for `.py` workers,
+and reports `per_operation_guarantees`. Since verification imports the worker file, workers keep
+side effects under `if __name__ == "__main__":`.
 
 ```python
-from hearthphoenix.contracts import WorkerContract, contract, Operation
-
-class MyContract(WorkerContract):
+# illustrative
+class MyContracts(WorkerContract):
     @contract(Operation.STOP)
     def graceful_shutdown(self, timeout: float = 5.0) -> bool:
-        """Handle SIGTERM, return True if clean."""
-        ...
-
-    @contract(Operation.HEALTH_CHECK)
-    def health(self) -> HealthResult:
-        """Return health status."""
-        ...
+        return True
 
     @contract(Operation.STATE_TRANSFER)
-    def serialize(self, path: Path) -> None:
-        """Save state to path."""
-        ...
+    def serialize(self, path=None): ...
 
     @contract(Operation.STATE_TRANSFER)
-    def deserialize(self, path: Path) -> None:
-        """Load state from path."""
-        ...
+    def deserialize(self, path=None): ...
 ```
 
-The `@contract` decorator takes an `Operation` enum value (not a string). It maps the operation to the method that fulfills it.
-
-### Verification: ContractVerifier
-
-At startup and after hotswap, if the worker declares a `WorkerContract`:
-
-1. `ContractVerifier` spawns an **isolated subprocess** running the worker's contract methods.
-2. Each declared contract is tested individually with a **5.0 second timeout**.
-3. Results are cached to `~/.hearthphoenix/<sha256_of_worker_file>/verified_contracts.json`.
-4. Verified contracts → `GUARANTEED` for that operation.
-5. Unverified contracts → `BEST_EFFORT`.
-6. Undeclared operations → `NOT_SUPPORTED`.
-
-**Cache limitation:** The cache key is the SHA256 of the worker file only. If the worker imports other modules and those change, the cache is not invalidated. This is a known limitation documented in the code.
-
-### Runtime Downgrade: DowngradeEngine
-
-If a previously-verified contract fails at runtime, the `DowngradeEngine` handles it:
-
-| Detected Failure | Downgrade Action |
-|------------------|------------------|
-| SIGTERM ignored (worker didn't die after SIGTERM) | `stop` → `BEST_EFFORT`, remove from verified cache |
-| Health check timeout | `health_check` → `BEST_EFFORT` |
-| Health check returns 500/unhealthy | `health_check` → `NOT_SUPPORTED` |
-| serialize/deserialize raises | `state_transfer` → `NOT_SUPPORTED` |
-| Crash during state transfer | `state_transfer` → `NOT_SUPPORTED` + alert |
-
-Downgrades persist for the lifetime of the current worker process. A hotswap to a new worker triggers fresh verification.
+Design-by-contract decorators (`precondition`, `postcondition`, `invariant`, each taking a
+callable) guard the library's own invariants and are available to users;
+`HEARTH_PHOENIX_CONTRACTS=off` disables them.
 
 ---
 
-## 6. Interface Translation / Wrapping Layer
+## 7. Data flow
 
-### Why It Exists
+### Supervisor and worker
 
-The supervisor/worker system requires both sides to agree on a transport protocol. When wrapping an **external daemon** (a process you don't control), you can't modify the daemon to use HearthPhoenix transports. The wrapping layer solves this by:
+| Transport | Request | Healthy when |
+|-----------|---------|--------------|
+| rest | `GET /health` on `127.0.0.1:$HEARTH_PHOENIX_REST_PORT` | HTTP 200 |
+| socket | line `{"action":"health"}` on `$HEARTH_PHOENIX_SOCKET_PATH` | `"status": "healthy"` (or `ok`) |
+| file | read `$HEARTH_PHOENIX_HEARTBEAT_PATH` | mtime fresh and `"status": "ok"` (or `healthy`) |
+| pipe | line `{"action":"health"}` on the worker's stdin | `"status": "healthy"` (or `ok`) |
+| cli | run the health command | exit 0 |
 
-1. Treating the daemon as a black box with one native backend interface.
-2. Standing up multiple frontend interfaces that external callers can use.
-3. Translating messages between frontend wire formats and the backend protocol.
+Endpoint replies are single-line UTF-8 JSON objects. Health replies carry the `HealthStatus`
+value (`healthy`, `degraded`, `unhealthy`, `crash_loop`); only the file heartbeat writes `ok`.
 
-### Composition
+### Wrapper
 
-```
-DaemonWrapper
-  ├── daemon_cmd: ["/path/to/daemon", "--flag"]
-  ├── backend: InterfaceAdapter (connects TO the daemon)
-  │     e.g., SocketAdapter("backend", socket_path="/tmp/daemon.sock", direction="backend")
-  ├── frontends: list[InterfaceAdapter] (expose TO callers)
-  │     e.g., [HttpAdapter("http", port=8080, direction="frontend"),
-  │            SocketAdapter("socket", socket_path="/tmp/hp.sock", direction="frontend")]
-  ├── lifecycle: WorkerLifecycle (spawn/kill daemon)
-  ├── health_check: optional custom callable (overrides backend health)
-  └── file_monitor: FileHealthMonitor (optional, advisory only)
+```text
+caller ─► frontend adapter ─► admission (queue_size in flight, else queue_overflow)
+       ─► TranslationEngine.route: size check ─► passthrough or transform ─► backend.send ─► daemon
+       ◄─ reply Message (errors are action == "error")
 ```
 
-### InterfaceRegistry
+### Fleet
 
-The registry is the adapter directory. It:
-
-- **Registers** all adapters (backend + frontends) by name.
-- **Tracks** enabled/disabled state per adapter.
-- **Provides** `list_frontends()` (name → enabled flag) and the `frontends` mapping for the TranslationEngine.
-- **Supports** `enable(name)` / `disable(name)` at runtime (via `DaemonWrapper.toggle_frontend`) — frontends can be turned on/off without restarting the daemon.
-
-### TranslationEngine
-
-The engine sits between frontends and the backend:
-
-```
-Frontend A ──→ TranslationEngine ──→ Backend ──→ Daemon
-Frontend B ──→      │
-Frontend C ──→      │
-                    ├── Passthrough check: if frontend protocol == backend protocol
-                    │   AND both support passthrough, skip structural transformation
-                    ├── Message size limit: 1 MB (hard cap)
-                    ├── Backend timeout: returns error Message, never raises
-                    └── Error propagation: backend errors → frontend with metadata
+```text
+operator / agent / daemon itself ─► FIFO line {"cmd": ..., "expect_generation": N}
+bootstrap ─► state.json (atomic) ─► FleetManager.status, BootstrapHandle, health loop, proxy
+health loop ─► health.json, recovery.json, events.jsonl ─► fleet status (degraded, quarantined)
 ```
 
-The `route(source, message)` method (takes the source adapter, not a name):
-1. Rejects messages larger than `MAX_MESSAGE_SIZE` (1 MB) with an `action="error"` Message.
-2. Derives source/backend protocol type from each adapter's class name.
-3. Checks passthrough compatibility (same protocol type + `supports_passthrough`).
-4. If passthrough: forwards the canonical Message directly to the backend.
-5. If not: applies any registered structural transform (identity until one is registered), then forwards.
-6. Sends to backend via `backend.send(message, timeout=30.0)`.
-7. Returns the response `Message` to the caller.
-
-### InterfaceAdapter (ABC)
-
-All adapters implement this interface:
-
-```python
-class InterfaceAdapter:
-    name: str                          # unique name in the registry
-    direction: InterfaceDirection      # FRONTEND, BACKEND, or BIDIRECTIONAL
-    supports_passthrough: bool         # can skip translation when protocols match
-
-    def start(self) -> None: ...       # bind/listen (frontend) or connect (backend)
-    def stop(self) -> None: ...        # unbind/disconnect
-    def send(self, message: Message, timeout: float = 30.0) -> Message: ...
-    def health_check(self, timeout: float) -> HealthResult: ...
-```
-
-### Directions
-
-| Direction | Role | Example |
-|-----------|------|---------|
-| `FRONTEND` | Exposes an interface for external callers | HTTP server on :8080 |
-| `BACKEND` | Connects to the daemon's native interface | Unix socket to daemon |
-| `BIDIRECTIONAL` | Can serve either role | Generic adapter |
-
-### Adapter Implementations
-
-| Adapter | Mechanism | Passthrough |
-|---------|-----------|-------------|
-| `HttpAdapter` | HTTP/1.1 REST, JSON body | Yes |
-| `SocketAdapter` | JSON lines over Unix socket (TCP fallback) | Yes |
-| `CliAdapter` | Subprocess invocation, stdin/stdout JSON | Yes |
-| `PipeAdapter` | stdin/stdout JSON lines | Yes |
-
-### Message Type
-
-```python
-@dataclass(frozen=True)
-class Message:
-    action: str          # what operation to perform ("error" signals a failure)
-    payload: dict        # operation-specific data
-    metadata: dict       # routing info, timestamps, correlation IDs
-    version: int = 1     # message schema version
-```
-
-There is no `error` field — failures use `action == "error"` with details in `payload`.
-
-### FileHealthMonitor
-
-A non-adapter component that polls a heartbeat file written by the daemon:
-
-- Polls `heartbeat_path` (e.g., `/tmp/daemon.heartbeat`).
-- `stale_timeout` (default 30.0s): if the file is older than this, status is `DEGRADED` or `UNHEALTHY`.
-- Results appear in `DaemonWrapper.status()["file_monitor"]` but are **advisory only** — they do NOT affect the wrapper state machine.
-- Backend health (via the backend adapter's `health_check()`) is canonical.
-
-### Health Aggregation Policy
-
-1. **Backend health is canonical.** It drives the `DaemonWrapper` state machine (`running`, `degraded`, `unrecoverable`).
-2. **Frontend health is advisory.** Shown in `status()["frontends"]` but does not affect state.
-3. **FileHealthMonitor is advisory.** Shown in `status()["file_monitor"]` but does not affect state.
-4. **Custom health callable overrides backend health.** If provided, used for state-machine decisions instead.
-
-### Queue Overflow Policy
-
-Each frontend adapter has a bounded queue (default 100 messages). When full:
-
-1. The oldest message is dropped (FIFO eviction).
-2. The new message is enqueued.
-3. An error `Message` is returned: `Message(action="error", payload={"reason": "queue_overflow", "dropped": 1})`.
+Each JSON file has exactly one writer. Readers treat a missing or corrupt file as absent, with a
+warning, and never crash on it.
 
 ---
 
-## 7. Data Flow
+## 8. Threading and processes
 
-### Supervisor ↔ Worker (via Transport)
-
-```
-Supervisor                        Transport                    Worker
-    │                                 │                           │
-    │── health_check() ───────────────▶│── HTTP GET /health ──────▶│
-    │                                 │◀── {"status": "ok"} ─────│
-    │◀─────── HealthResult ──────────│                           │
-    │                                 │                           │
-    │ (update)                        │                           │
-    │── kill old worker               │                           │
-    │── spawn new worker ────────────▶│── env vars ──────────────▶│
-    │── health_check() ───────────────▶│── health poll ───────────▶│
-    │◀─────── HealthResult ──────────│◀─────────────────────────│
-```
-
-The transport carries **only what the supervisor needs to monitor the worker**: health checks. All supervisor state (PID, crash count, guarantee levels, snapshot paths) stays in the supervisor process. The transport is not a general-purpose RPC channel — it's a control plane, not a data plane.
-
-### Wrapper Layer Message Flow
-
-```
-External Caller          Frontend Adapter       TranslationEngine      Backend Adapter     Daemon
-     │                        │                       │                     │                │
-     │── HTTP POST /action ──▶│                       │                     │                │
-     │                        │── Message ───────────▶│                     │                │
-     │                        │                       │── (translate?)      │                │
-     │                        │                       │── Message ─────────▶│── socket ─────▶│
-     │                        │                       │                     │◀── response ──│
-     │                        │                       │◀── Message ────────│                │
-     │                        │◀── Message ──────────│                     │                │
-     │◀── HTTP 200 + JSON ───│                       │                     │                │
-```
-
-With passthrough (same protocol on both sides), the TranslationEngine step is skipped — messages flow directly.
-
----
-
-## 8. Threading Model
-
-### Supervisor
-
-- **Main thread:** Runs the supervisor control loop, handles `start()`, `stop()`, `update()` calls.
-- **Monitor thread (daemon):** Watches the worker's PID and transport connectivity. If the worker dies unexpectedly, records the crash via `CrashLoopDetector` and decides whether to restart or escalate to unrecoverable.
-- **Update lock:** Only one `update()` can run at a time. The lock prevents concurrent hotswaps but does not block `status()` or the monitor thread.
-
-### DaemonWrapper / Adapters
-
-- **Each frontend adapter** that listens for connections (HttpAdapter, SocketAdapter) runs its accept loop in a **daemon thread**.
-- **TranslationEngine** is called from adapter threads. `route()` is synchronous — the adapter handler forwards to the backend and returns the response on the same thread. It does **not** pull from a per-frontend queue (the `BoundedQueue` exists but is not wired into this synchronous path).
-- **Backend adapter** maintains a persistent connection to the daemon. Send/receive is synchronous per call.
-
-### CrashLoopDetector
-
-- Uses a **sliding time window** with timestamps (no background thread). `record_crash()` prunes old entries on each call.
-- Thread-safe for concurrent crash recording from the monitor thread and status queries from the main thread.
-- `max_restarts` and `restart_window_seconds` provide a secondary "give up" threshold.
+- **Supervisor.** `_op_lock` (RLock) serializes `start`, `update`, `stop` and `reconfigure`.
+  `_lock` guards state fields only and is never held across a lifecycle call (a bootstrap call
+  can block for seconds); order is `_op_lock` then `_lock`. The daemon monitor thread polls the
+  worker (at a quarter of the shortest ladder timing, between 0.05 and 1 s), runs ladder
+  decisions under the op lock, and gives way while an update or stop is running. `stop()` joins
+  the monitor and then kills any worker it started meanwhile.
+- **Workers** run in their own session; kills go to the process group (SIGTERM, grace, then
+  SIGKILL to the group), so helpers never outlive a swap.
+- **DaemonWrapper.** One monitor thread; HTTP frontends use `ThreadingHTTPServer` with one
+  handler class per adapter; the socket frontend handles each connection on its own thread.
+- **Bootstrap.** Single-threaded `select` loop: FIFO commands, signals and backoff timers in one
+  place, never `sleep`.
+- **FleetHealthLoop.** Sequential probes per tick; one loop per root through `watch.lock`.
+- **Ladder** is not thread-safe; each host guards its own.
 
 ---
 
 ## 9. Sequences
 
-### Startup Sequence
+### Start
 
-```
-Supervisor.start()
-  1. Transport.on_supervisor_start()
-     - RestTransport: starts HTTP server thread
-     - SocketTransport: binds Unix socket, starts accept thread
-     - FileTransport: initializes heartbeat file path
-     - PipeTransport: no-op (pipes are per-subprocess)
-     - CliTransport: no-op
-
-  2. config = Transport.configure()
-     - Returns env vars for the worker subprocess
-     - e.g., {"HEARTH_PHOENIX_TRANSPORT": "rest", "HEARTH_PHOENIX_REST_PORT": "9876"}
-
-  3. proc = WorkerLifecycle.spawn(worker_cmd, config)
-     - Merges config into subprocess environment
-     - Returns subprocess.Popen
-
-  4. result = WorkerLifecycle.await_healthy(health_check, timeout=10.0, retries=5)
-     - Calls health_check() which calls Transport.health_check(timeout)
-     - Retries with backoff on failure
-     - Raises/returns UNHEALTHY if all retries exhausted
-
-  5. If HEALTHY:
-     - Start monitor thread (daemon) watching worker PID
-     - Run capability scan on worker source
-     - Run contract verification if WorkerContract detected
-     - Compute guarantee matrix
-     - Supervisor state → "running"
-
-  6. If UNHEALTHY:
-     - WorkerLifecycle.kill(proc)
-     - Supervisor state → "degraded" or "unrecoverable" (based on crash count)
+```text
+start(wait_healthy, timeout)
+  transport.on_supervisor_start()
+  update.intent present? ─► reset lifecycle, restore safe, delete marker
+  no safe snapshot? ─► snapshot worker_path, promote
+  persisted ladder quarantined? ─► state quarantined, monitor only, return
+  spawn ─► state running
+  wait_healthy and not healthy? ─► kill, state cold, RuntimeError
+  start monitor; contract verification
 ```
 
-### Shutdown Sequence
+### Runtime death (Supervisor)
 
-```
-Supervisor.stop()
-  1. Set supervisor state → "stopping"
-  2. Signal monitor thread to stop
-  3. WorkerLifecycle.kill(worker_proc, graceful_timeout=5.0)
-     - SIGTERM → wait → SIGKILL if needed
-  4. Transport.shutdown(graceful=True)
-     - RestTransport: stop HTTP server
-     - SocketTransport: close socket, stop accept thread
-     - Others: cleanup
-  5. Transport.on_supervisor_stop()
-  6. Supervisor state → "stopped"
+```text
+monitor sees exit code rc
+  superseded proxy (newer incarnation)? ─► rebind, no failure
+  Failure(rc, uptime, since_change) ─► Ladder.on_failure ─► persist, emit
+  restart  ─► backoff (attempt >= 2), spawn current code
+  rollback ─► restore safe, spawn
+  older    ─► restore an earlier promoted snapshot, spawn
+  clean    ─► empty clean_paths, restore safe, spawn
+  quarantine ─► no worker; state quarantined
+  a rung that cannot start a worker is itself a failure ─► next decision
 ```
 
-### Rollback Sequence (after failed update)
+### Quarantine and reprobe
 
-```
-Update failed health check:
-  1. WorkerLifecycle.kill(new_proc)
-  2. SnapshotManager.restore(worker_path)
-     - Copies .safe snapshot back to worker_path
-  3. WorkerLifecycle.spawn(worker_cmd, config)  # restart old version
-  4. WorkerLifecycle.await_healthy(health_check)
-  5. If old worker is healthy:
-     - Monitor thread resumes watching
-     - State → "running" (rolled back)
-  6. If old worker is ALSO unhealthy:
-     - State → "unrecoverable"
-     - Both versions are bad — manual intervention needed
+```text
+every tick while quarantined and no worker:
+  reprobe_due? ─► event reprobe ─► spawn from safe
+    stays up stable_after ─► on_stable ─► recovered, state running
+    dies ─► back to quarantine until the next reprobe
+committed update ─► on_change ─► rearm
 ```
 
-### Crash Loop Sequence
+### Adoption under a bootstrap (`BootstrapLifecycle.spawn`)
 
+```text
+claim owner.lock (token)
+read state.json
+  bootstrap alive, config_hash matches, daemon running ─► attach (no restart)
+  bootstrap alive, config_hash matches, held-dead/stopped ─► FIFO spawn
+  otherwise ─► FIFO exit (or kill the orphaned group), launch a fresh hold-mode bootstrap
+return a proxy pinned at the new generation
 ```
-Worker dies unexpectedly:
-  1. Monitor thread detects PID exit
-  2. CrashLoopDetector.record_crash()
-     - If crash_count > crash_threshold within crash_window:
-       → Crash loop detected
-       → State → "unrecoverable"
-       → Supervisor stops attempting restarts
-  3. If not in crash loop:
-     - CrashLoopDetector.record_restart()
-     - If restart_count > max_restarts within restart_window:
-       → CrashLoopDetector.give_up() → True
-       → State → "unrecoverable"
-     - Otherwise:
-       → Restore .safe and restart worker
-       → State → "degraded"
+
+### Fleet health tick (auto-mode service)
+
+```text
+observe: meta.json, state.json, liveness, probe
+backoff in progress ─► unhealthy, no action (the bootstrap is handling it)
+new generation not caused by the loop with last_exit.cause == died ─► failure
+unhealthy_threshold failures past grace ─► failure
+dead bootstrap ─► failure
+failure ─► ladder ─► restart | rollback | older | clean | quarantine
+quarantined ─► reprobe on schedule (skip if the command still does not resolve)
+write health.json (healthy | unhealthy | degraded | quarantined, plus recovery)
+```
+
+### Shutdown
+
+```text
+Supervisor.stop(): stop monitor ─► kill worker (group) ─► transport.on_supervisor_stop()
+                   ─► join monitor ─► kill any worker started meanwhile ─► state cold
+FleetManager.shutdown(): ascending priority, then name; hold-mode services with a live owner
+                   last ─► FIFO exit each ─► wait for the bootstrap to go
 ```
 
 ---
 
-## 10. Key Design Decisions
+## 10. Key design decisions
 
-### 1. Runtime-Only Contract Enforcement (Opt-In)
-
-**Decision:** Contracts are enforced at runtime only, and they are voluntary. Workers that don't declare contracts still work — they just get `NOT_SUPPORTED` or `BEST_EFFORT` instead of `GUARANTEED`.
-
-**Rationale:** HearthPhoenix meets you where you are. No mypy protocol enforcement, no forced compliance. The absence of a declaration is information, not a failure. This is consistent with the downgrade logic: you can start without contracts and add them incrementally.
-
-### 2. Injection-Based Supervisor
-
-**Decision:** Every dependency is injected via the constructor. `reconfigure()` allows swapping them at runtime.
-
-**Rationale:** The supervisor is a shell. Making it injection-based means you can swap transports, health checks, and lifecycle managers without restarting the supervisor process. This is the same pattern that would enable a grandparent meta-supervisor in the future.
-
-### 3. Worker as Disposable Subprocess
-
-**Decision:** The worker is always a subprocess, never a thread or in-process module.
-
-**Rationale:** Subprocesses provide true isolation. A crashing worker cannot corrupt the supervisor. Updates are "kill old, start new" — clean, simple, and safe. The cost is IPC overhead, but for the control-plane traffic HearthPhoenix handles, this is negligible.
-
-### 4. Grandparent Hotswap — Deferred
-
-**Decision:** A meta-supervisor that hotswaps the supervisor itself is a natural extension (the injection-based architecture supports it), but it's deferred.
-
-**Rationale:** The pattern repeats cleanly one level up. Worth building eventually, but out of scope for current phases.
-
-### 5. Unix-First, Windows Later
-
-**Decision:** Core primitives (Unix domain sockets, SIGTERM, inotify) are Unix-native. Python's cross-platform nature means a port is possible later, but it's not a requirement.
-
-**Rationale:** The target audience runs Linux or WSL. No Windows compatibility shims in the current implementation. SocketTransport has a TCP fallback that would work on Windows if needed.
-
-### 6. Cache Key Is Worker File Hash Only
-
-**Decision:** `VerifiedContractCache` uses SHA256 of the worker file as the cache key.
-
-**Known limitation:** If the worker imports other modules and those change, the cache is not invalidated. This is documented in the code. A future improvement could track the full dependency tree.
-
-### 7. Backend Health Is Canonical (Wrapper Layer)
-
-**Decision:** In the DaemonWrapper, backend adapter health drives the state machine. Frontend health and FileHealthMonitor are advisory.
-
-**Rationale:** The backend is the actual connection to the daemon. If the backend is healthy, the daemon is reachable. Frontend failures could be configuration issues on the caller side. The file monitor is a secondary signal — useful for dashboards but not for automated decisions.
+1. **Runtime-only, opt-in contracts.** Undeclared operations are `UNKNOWN`, never penalized.
+2. **Injection-based Supervisor.** Every part can be replaced with `reconfigure()`.
+3. **Worker as disposable subprocess.** Replace, never patch in place.
+4. **Autonomous recovery** (F16). One shared ladder; no state waits for an operator.
+5. **Missing settings never block** (F17). Default, warn, proceed; hard errors only to prevent
+   damage.
+6. **Meta-supervision through hold mode and nesting.** A Supervisor owns a hold-mode bootstrap;
+   the Supervisor can run as an auto-mode fleet service. No grandparent hotswap mechanism.
+7. **Generations and CAS.** Every incarnation is numbered; commands can require the expected
+   generation, so concurrent actors cannot act on the wrong one. Adoption compares a hash of the
+   transport config, not the ambient environment.
+8. **Linux first.** Subreaper and `/proc` start times; other platforms are best effort.
+9. **Cache key is the worker file hash only.** A documented limitation.
+10. **Backend health is canonical in the wrapper.** Frontend and file-monitor health are
+    advisory.
+11. **Zero runtime dependencies.** `pisces` is optional and imported lazily.
 
 ---
 
-## 11. Environment Variables
+## 11. Environment variables
 
-### Global (read by supervisor and worker)
-
-| Variable | Values | Default | Effect |
-|----------|--------|---------|--------|
-| `HEARTH_PHOENIX_CONTRACTS` | `1` or `0` | `1` | Enable/disable runtime contract checking |
-| `HEARTH_PHOENIX_LOG_FORMAT` | `text` or `json` | `text` | Log output format |
-| `HEARTH_PHOENIX_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` | Logging verbosity |
-
-### Transport-Specific (injected into worker by Transport.configure())
-
-| Variable | Set By | Purpose |
-|----------|--------|---------|
-| `HEARTH_PHOENIX_TRANSPORT` | All transports | Identifies transport type to worker (e.g., `"rest"`) |
-| `HEARTH_PHOENIX_REST_PORT` | RestTransport | Port for HTTP health endpoint |
-| `HEARTH_PHOENIX_SOCKET_PATH` | SocketTransport | Path to Unix domain socket |
-| `HEARTH_PHOENIX_FILE_PATH` | FileTransport | Path to shared heartbeat file |
-| `HEARTH_PHOENIX_CLI_CMD` | CliTransport | Health check command to execute |
+See [API.md, Environment variables](API.md#environment-variables) for the full table. In short:
+`HEARTH_PHOENIX_CONTRACTS`, `HEARTH_PHOENIX_LOG_FORMAT`, `HEARTH_PHOENIX_LOG_LEVEL` and
+`HEARTH_PHOENIX_FLEET_ROOT` are read by the library; transports and adapters write
+`HEARTH_PHOENIX_TRANSPORT` and their address variables into the worker's environment; a
+bootstrap gives its daemon `HEARTH_PHOENIX_BOOTSTRAP_FIFO` and `HEARTH_PHOENIX_BOOTSTRAP_STATE`.
 
 ---
 
-## 12. File Layout (Reference)
+## 12. File layout
 
-```
-hearthphoenix/
-├── hearthphoenix/           # Main package
-│   ├── __init__.py          # Public API exports
-│   ├── supervisor.py        # Supervisor orchestrator
-│   ├── lifecycle.py         # WorkerLifecycle (spawn/kill/await/rollback)
-│   ├── snapshot.py          # SnapshotManager
-│   ├── health.py            # HealthResult, CrashLoopDetector
-│   ├── contracts.py         # Contract, WorkerContract, @contract, verifier, cache
-│   ├── guarantees.py        # GuaranteeMatrix, DowngradeEngine
-│   ├── capabilities.py      # CapabilityScanner, AST detection
-│   ├── logging_config.py    # configure_logging, auto_configure
-│   ├── transports/          # Transport ABC + implementations
-│   │   ├── base.py          # Transport ABC
-│   │   ├── rest.py, socket.py, file.py, pipe.py, cli.py
-│   ├── worker/              # Worker SDK
-│   │   ├── app.py           # WorkerApp
-│   │   └── signals.py       # install_graceful_shutdown
-│   └── wrappers/            # Interface translation layer
-│       ├── daemon_wrapper.py
-│       ├── translation_engine.py
-│       ├── interface_registry.py
-│       ├── health_monitor.py
-│       ├── protocol.py      # Message, InterfaceDirection
-│       ├── queue.py         # Bounded queue
-│       └── adapters/
-│           ├── base.py      # InterfaceAdapter ABC
-│           ├── http_adapter.py, socket_adapter.py, cli_adapter.py, pipe_adapter.py
-├── tests/                   # Full test suite
-├── design/                  # Design documents
-├── examples/                # Example workers
-├── NOTES/                   # Development notes and decisions
-└── pyproject.toml
+See [AGENTS.md, Project Directory Structure](../AGENTS.md#project-directory-structure) for the
+module inventory. Runtime files:
+
+```text
+<snapshot_dir>/                      Supervisor
+  <name>.<YYYYMMDD-HHMMSS>           snapshots (files or directories)
+  safe -> <name>.<...>               rollback target
+  snapshots.json                     metadata, promotion times
+  recovery.json, events.jsonl        recovery ladder
+  hook.log                           on_degraded hook output
+  update.intent                      only while an update is in flight
+
+<fleet root>/                        FleetManager
+  fleet.json                         optional {"recovery": {...}}
+  watch.lock                         the one health loop
+  <service>/                         0700
+    control.fifo, state.json, bootstrap.log
+    meta.json, meta.history.json
+    health.json, recovery.json, events.jsonl, hook.log
+    owner.lock                       hold mode with a policy owner
+
+~/.hearthphoenix/<sha256>/verified_contracts.json    contract cache
+${XDG_RUNTIME_DIR:-/tmp}/hearthphoenix-<uid>/          default run dirs, sockets, heartbeats
 ```

@@ -69,19 +69,21 @@ a snapshot manager and a lifecycle; runs transactional updates and the recovery 
 
 ```python
 # illustrative
-Supervisor(
-    transport: Transport,
-    snapshot_manager: SnapshotManager,
-    lifecycle: WorkerLifecycle,
-    health_check: Callable[[], HealthResult] | HealthCheck | None = None,
-    *,
-    worker_cmd: list[str] | None = None,
-    worker_path: str | Path | None = None,
-    crash_threshold: int | None = None,      # deprecated
-    crash_window: float | None = None,       # deprecated
-    cooldown_seconds: float = 10.0,
-    recovery: dict | None = None,
-)
+class Supervisor:
+    def __init__(
+        self,
+        transport: Transport,
+        snapshot_manager: SnapshotManager,
+        lifecycle: WorkerLifecycle,
+        health_check: Callable[[], HealthResult] | HealthCheck | None = None,
+        *,
+        worker_cmd: list[str] | None = None,
+        worker_path: str | Path | None = None,
+        crash_threshold: int | None = None,      # deprecated
+        crash_window: float | None = None,       # deprecated
+        cooldown_seconds: float = 10.0,
+        recovery: dict | None = None,
+    ) -> None: ...
 ```
 
 | Parameter | Description |
@@ -692,22 +694,24 @@ daemon timer calls `os._exit(1)` if the handler has not finished in time. An unu
 
 ```python
 # illustrative
-DaemonWrapper(
-    daemon_cmd: list[str],
-    backend: InterfaceAdapter,
-    frontends: list[InterfaceAdapter],
-    lifecycle: WorkerLifecycle | None = None,   # created when manage_daemon is true
-    health_check: Callable[[], HealthResult] | None = None,
-    file_monitor: FileHealthMonitor | None = None,
-    crash_threshold: int = 3,
-    crash_window: float = 30.0,
-    max_restarts: int = 10,                     # the ladder's restart_tries
-    cooldown_seconds: float = 10.0,             # restart backoff base
-    manage_daemon: bool = True,                 # False: attach to an external daemon
-    health_interval: float = 5.0,
-    unhealthy_threshold: int = 3,
-    recovery: dict | None = None,
-)
+class DaemonWrapper:
+    def __init__(
+        self,
+        daemon_cmd: list[str],
+        backend: InterfaceAdapter,
+        frontends: list[InterfaceAdapter],
+        lifecycle: WorkerLifecycle | None = None,   # created when manage_daemon is true
+        health_check: Callable[[], HealthResult] | None = None,
+        file_monitor: FileHealthMonitor | None = None,
+        crash_threshold: int = 3,
+        crash_window: float = 30.0,
+        max_restarts: int = 10,                     # the ladder's restart_tries
+        cooldown_seconds: float = 10.0,             # restart backoff base
+        manage_daemon: bool = True,                 # False: attach to an external daemon
+        health_interval: float = 5.0,
+        unhealthy_threshold: int = 3,
+        recovery: dict | None = None,
+    ) -> None: ...
 ```
 
 - `start()`: spawns the daemon (when `manage_daemon`), binds the backend to the process when
