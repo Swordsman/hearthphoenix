@@ -9,13 +9,13 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
-from pathlib import Path
+
+# One root-resolution convention for every subcommand: herd owns it.
+from .herd import ROOT_ENV, resolve_root
 
 logger = logging.getLogger(__name__)
 
-ROOT_ENV = "HEARTH_PHOENIX_FLEET_ROOT"
 EXIT_OK = 0
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
@@ -34,15 +34,6 @@ LAUNCH_WAIT = 15.0
 LAUNCH_FLAGS = (("--group", "group", False), ("--priority", "priority", False),
                 ("--respawn", "respawn", False), ("--health-json", "health_json", False),
                 ("--env", "env", True), ("--graceful-timeout", "graceful_timeout", False))
-
-
-def resolve_root(explicit: str | os.PathLike[str] | None,
-                 environ: dict[str, str] | None = None) -> Path | None:
-    """Return the fleet root: explicit flag wins, then the env var, else None."""
-    if explicit:
-        return Path(explicit)
-    env = (os.environ if environ is None else environ).get(ROOT_ENV)
-    return Path(env) if env else None
 
 
 def _add_root(p: argparse.ArgumentParser, default: object) -> None:
@@ -432,10 +423,27 @@ def _wants_help(argv: list[str]) -> bool:
     return any(a in ("-h", "--help") for a in head)
 
 
+def _mcp(target: str) -> int:
+    """``mcp MODULE:CLASS``: serve that worker class via ``mcp_server.main``."""
+    from . import mcp_server
+    return mcp_server.main([target])
+
+
+def _herd(root: str | None) -> int:
+    """``herd [--root DIR]``: delegate to ``herd.main``, the one herd entry.
+
+    herd.main resolves the root (flag, then ``$HEARTH_PHOENIX_FLEET_ROOT``),
+    returns 2 when neither is set, and serves MCP on stdio otherwise.
+    """
+    from . import herd
+    return herd.main(["--root", root] if root else [])
+
+
 def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if args.command == "mcp":
-        from . import mcp_server
-        return mcp_server.main([args.target])
+        return _mcp(args.target)
+    if args.command == "herd":
+        return _herd(args.root)
 
     if args.command == "bootstrap":
         rest = list(args.args)
@@ -451,14 +459,8 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         return fleet.main(list(args.args))
     if root is None:
         parser.error(f"{args.command}: --root or ${ROOT_ENV} is required")
-    if args.command == "fleet":
-        from . import fleet
-        return fleet.main(["--root", str(root), *args.args])
-    # herd
-    from .fleet import FleetManager
-    from .mcp_server import McpWorkerServer
-    McpWorkerServer(FleetManager(root)).serve()
-    return EXIT_OK
+    from . import fleet
+    return fleet.main(["--root", str(root), *args.args])
 
 
 def main(argv: list[str] | None = None) -> int:

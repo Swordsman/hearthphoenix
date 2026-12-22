@@ -126,17 +126,12 @@ def test_mcp_routes(monkeypatch):
 
 
 def test_herd_serves_fleet_manager(monkeypatch, tmp_path):
-    from hearthphoenix import mcp_server
+    # cli herd delegates to herd.main, whose server is herd.HerdServer
+    # (an McpWorkerServer); stub its blocking loop and record the worker.
+    from hearthphoenix import herd
     served = []
-
-    class FakeServer:
-        def __init__(self, worker, **kw):
-            served.append(worker)
-
-        def serve(self):
-            pass
-
-    monkeypatch.setattr(mcp_server, "McpWorkerServer", FakeServer)
+    monkeypatch.setattr(herd.HerdServer, "serve",
+                        lambda self, **kw: served.append(self.worker))
     assert cli.main(["herd", "--root", str(tmp_path)]) == 0
     assert type(served[0]).__name__ == "FleetManager"
     assert Path(served[0].root) == tmp_path
