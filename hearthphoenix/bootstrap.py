@@ -15,8 +15,16 @@ and is a logged no-op when it differs from the current generation):
     {"cmd": "spawn", "argv": [...]?}
                         running: warn, no-op; held-dead/stopped: spawn (a
                         given argv replaces the stored daemon argv)
-Malformed or oversized lines are discarded with a warning. The bootstrap
-itself exits on SIGTERM/SIGINT.
+    {"cmd": "exit"}     group-kill the daemon if any, record stopped, and
+                        exit the bootstrap with code 0
+Malformed or oversized lines are discarded with a warning. SIGTERM/SIGINT
+to the bootstrap act like ``exit``.
+
+In ``auto`` mode an unrequested daemon death (not a commanded cycle) is
+respawned after ``min(0.5 * 2**k, 30.0)`` s, where ``k`` counts consecutive
+quick deaths (lifetime < 10.0 s) including this one; a non-quick death
+resets ``k`` to 0. While waiting, status is ``backoff`` with ``respawn_at``
+set and FIFO commands are still served.
 
 The daemon environment is fixed at launch: the launch env plus
 ``HEARTH_PHOENIX_BOOTSTRAP_FIFO`` and ``HEARTH_PHOENIX_BOOTSTRAP_STATE``;
@@ -55,7 +63,19 @@ RESPAWN_MODES = ("auto", "hold")
 PIPE_BUF = 4096
 FIFO_ENV = "HEARTH_PHOENIX_BOOTSTRAP_FIFO"
 STATE_ENV = "HEARTH_PHOENIX_BOOTSTRAP_STATE"
-FIFO_COMMANDS = ("restart", "stop", "spawn")
+FIFO_COMMANDS = ("restart", "stop", "spawn", "exit")
+
+#: A daemon that lived less than this (monotonic seconds) died quickly.
+QUICK_DEATH_S = 10.0
+BACKOFF_BASE_S = 0.5
+BACKOFF_CAP_S = 30.0
+
+
+def backoff_delay(k: int) -> float:
+    """Respawn delay after *k* consecutive quick deaths: min(0.5*2**k, 30.0)."""
+    if k < 0:
+        raise ValueError(f"k must be >= 0: {k!r}")
+    return min(BACKOFF_BASE_S * 2 ** min(k, 64), BACKOFF_CAP_S)
 
 
 def env_hash(env: dict[str, str]) -> str:
@@ -116,7 +136,8 @@ class Bootstrap:
     def __init__(self, daemon_cmd: list[str], fifo_path: Path, state_path: Path,
                  graceful_timeout: float = 30.0, respawn: str = "auto",
                  config_hash: str | None = None,
-                 launch_env: dict[str, str] | None = None) -> None:
+                 launch_env: dict[str, str] | None = None,
+                 clock=time.monotonic) -> None:
         if respawn not in RESPAWN_MODES:
             raise ValueError(f"respawn must be one of {RESPAWN_MODES}: {respawn!r}")
         self.daemon_cmd = list(daemon_cmd)
@@ -149,6 +170,10 @@ class Bootstrap:
             if isinstance(rp, list):
                 self.reaped = [p for p in rp if isinstance(p, int)][-REAPED_CAP:]
         self._stopping = False
+        self._clock = clock
+        self._spawned_mono: float | None = None
+        self._quick_deaths = 0
+        self._respawn_due: float | None = None
         self._live_pgid: int | None = None
         self._new_session = False
         self._sig_r, self._sig_w = os.pipe()
@@ -255,8 +280,10 @@ class Bootstrap:
         self.daemon = {"pid": self.daemon_pid, "pgid": pgid,
                        "start_jiffies": proc_start_jiffies(self.daemon_pid),
                        "generation": self.generation}
+        self._spawned_mono = self._clock()
         self.status = "running"
         self.respawn_at = None
+        self._respawn_due = None
         logger.info("daemon spawned: pid=%d generation=%d",
                     self.daemon_pid, self.generation)
         self._write_state()
@@ -348,11 +375,39 @@ class Bootstrap:
                     logger.warning("daemon died; holding (respawn=hold)")
                     self.status = "held-dead"
                 else:
-                    logger.warning("daemon died; respawning")
-                    self._spawn_daemon()
+                    self._schedule_respawn()
             else:
                 self._add_reaped(pid)
             self._write_state()
+
+    def _schedule_respawn(self) -> float:
+        """Enter ``backoff`` after an unrequested death; return the delay."""
+        lifetime = (self._clock() - self._spawned_mono
+                    if self._spawned_mono is not None else 0.0)
+        if lifetime < QUICK_DEATH_S:
+            self._quick_deaths += 1
+        else:
+            self._quick_deaths = 0
+        delay = backoff_delay(self._quick_deaths)
+        self._respawn_due = self._clock() + delay
+        self.respawn_at = time.time() + delay
+        self.status = "backoff"
+        logger.warning("daemon died after %.2fs; respawning in %.2fs (k=%d)",
+                       lifetime, delay, self._quick_deaths)
+        self._write_state()
+        return delay
+
+    def _select_timeout(self) -> float:
+        """Loop wait: 1.0 s, or less when a backoff respawn falls due sooner."""
+        if self.status == "backoff" and self._respawn_due is not None:
+            return max(0.0, min(1.0, self._respawn_due - self._clock()))
+        return 1.0
+
+    def _maybe_respawn(self) -> None:
+        """Spawn the daemon once a scheduled backoff respawn is due."""
+        if (self.status == "backoff" and self._respawn_due is not None
+                and self._clock() >= self._respawn_due):
+            self._spawn_daemon()
 
     # -- command handling ------------------------------------------------
 
@@ -404,7 +459,18 @@ class Bootstrap:
             if self._running():
                 self._kill_daemon()
             self._spawn_daemon()
+        elif cmd == "exit":
+            self._kill_daemon()
+            self._respawn_due = None
+            self.status = "stopped"
+            self._stopping = True
+            self._write_state()
         elif cmd == "stop":
+            if self.status == "backoff":
+                self._respawn_due = None
+                self.status = "stopped"
+                self._write_state()
+                return
             if not self._running():
                 logger.info("stop ignored: daemon not running (%s)", self.status)
                 return
@@ -473,7 +539,8 @@ class Bootstrap:
         discarding = False
         while not self._stopping:
             try:
-                ready, _, _ = select.select([fifo_fd, self._sig_r], [], [], 1.0)
+                ready, _, _ = select.select([fifo_fd, self._sig_r], [], [],
+                                            self._select_timeout())
             except InterruptedError:
                 ready = []
             for fd in ready:
@@ -487,7 +554,12 @@ class Bootstrap:
                     self._reap()
                 else:
                     buf, discarding = self._feed(buf, data, discarding)
+                if self._stopping:
+                    break
+            if self._stopping:
+                break
             self._reap()
+            self._maybe_respawn()
         self._kill_daemon()
         self.status = "stopped"
         self._write_state()
