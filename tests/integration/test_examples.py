@@ -218,3 +218,14 @@ def test_worker_side_effects_guarded_by_main(name):
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
             f = node.value.func
             assert not (isinstance(f, ast.Attribute) and f.attr == "start"), name
+
+
+def test_daemon_wrapper_example_leaves_no_temp_dir():
+    """The demo removes its socket directory even when the socket is already gone."""
+    import glob
+    import tempfile
+    pattern = os.path.join(tempfile.gettempdir(), "hp_demo_*")
+    before = set(glob.glob(pattern))
+    r = _run_demo("daemon_wrapper_example.py")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert set(glob.glob(pattern)) - before == set()

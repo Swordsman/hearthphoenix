@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import sys
+import shutil
 import tempfile
 import time
 import urllib.request
@@ -95,11 +96,8 @@ def main() -> int:
               and enabled is True)
     finally:
         wrapper.stop()
-        try:
-            os.unlink(sock_path)
-            os.rmdir(os.path.dirname(sock_path))
-        except OSError:
-            pass
+        # The socket may already be gone; remove the whole temp dir either way.
+        shutil.rmtree(os.path.dirname(sock_path), ignore_errors=True)
     print("Demo complete." if ok else "Unexpected demo outcome.")
     return 0 if ok else 1
 
