@@ -210,7 +210,15 @@ class BootstrapHandle:
     # -- commands --------------------------------------------------------
 
     def send(self, msg: dict) -> None:
-        """Write one command to the bootstrap's FIFO."""
+        """Write one command to the bootstrap's FIFO.
+
+        Raises ValueError when the encoded line, newline included, is not
+        shorter than PIPE_BUF (4096 bytes): the bootstrap would discard it.
+        """
+        line = (json.dumps(msg) + "\n").encode()
+        if len(line) >= 4096:
+            raise ValueError(
+                f"command line is {len(line)} bytes; must be under 4096")
         try:
             fd = os.open(self.fifo_path, os.O_WRONLY | os.O_NONBLOCK)
         except OSError as e:
@@ -218,7 +226,7 @@ class BootstrapHandle:
                 raise BootstrapError("bootstrap is not listening") from e
             raise
         try:
-            os.write(fd, (json.dumps(msg) + "\n").encode())
+            os.write(fd, line)
         finally:
             os.close(fd)
 

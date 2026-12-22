@@ -421,7 +421,8 @@ class Bootstrap:
         """
         if isinstance(raw, str):
             raw = raw.encode("utf-8", "surrogateescape")
-        if len(raw) >= PIPE_BUF:
+        # The limit counts the terminating newline, which _feed strips.
+        if len(raw) + (0 if raw.endswith(b"\n") else 1) >= PIPE_BUF:
             logger.warning("discarding oversized FIFO line (%d bytes)", len(raw))
             return
         try:
@@ -498,7 +499,9 @@ class Bootstrap:
                     self._handle(line)
                 except Exception:  # never escape run()
                     logger.exception("FIFO command failed: %r", line[:200])
-        if len(buf) >= PIPE_BUF:
+        # An unterminated buffer of PIPE_BUF - 1 bytes is already too long:
+        # with its newline the line would reach PIPE_BUF.
+        if len(buf) >= PIPE_BUF - 1:
             logger.warning("discarding oversized FIFO line (>= %d bytes)",
                            PIPE_BUF)
             buf, discarding = b"", True

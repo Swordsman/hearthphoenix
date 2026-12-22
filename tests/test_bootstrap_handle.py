@@ -113,3 +113,12 @@ def test_daemon_alive_rejects_pid_reuse(handle):
     st["daemon"]["start_jiffies"] = (st["daemon"]["start_jiffies"] or 0) + 999999
     handle.state_path.write_text(json.dumps(st))
     assert not handle.daemon_alive()
+
+
+def test_send_rejects_line_at_pipe_buf(tmp_path):
+    """A command whose line (newline included) reaches 4096 bytes is refused."""
+    from hearthphoenix.bootstrap_handle import BootstrapHandle
+    h = BootstrapHandle(tmp_path / "cmd.fifo", tmp_path / "state.json")
+    pad = "x" * 4096
+    with pytest.raises(ValueError, match="under 4096"):
+        h.send({"cmd": "spawn", "argv": [pad]})

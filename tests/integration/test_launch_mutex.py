@@ -21,7 +21,9 @@ DAEMON = [sys.executable, "-c",
 
 
 @pytest.fixture(autouse=True)
-def _reap(reap_test_processes):
+def _reap(reap_test_processes, tmp_path, monkeypatch):
+    # Daemons launched without cwd inherit ours; keep their out.txt in tmp.
+    monkeypatch.chdir(tmp_path)
     yield
 
 
