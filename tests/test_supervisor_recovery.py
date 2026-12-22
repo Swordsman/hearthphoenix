@@ -656,3 +656,13 @@ def test_superseded_records_no_ladder_failure(tmp_path):
         assert read_events(snaps) == []
     finally:
         sup.stop()
+
+
+def test_bad_cooldown_warns_and_defaults(tmp_path, caplog):
+    worker = tmp_path / "w.py"
+    worker.write_text("x\n")
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.supervisor"):
+        sup = Supervisor(mock.MagicMock(), SnapshotManager(tmp_path / "s"), FakeLifecycle([]),
+                         worker_cmd=["x"], worker_path=worker, cooldown_seconds=-1)
+    assert sup._cooldown_seconds == 10.0
+    assert any("cooldown_seconds=-1" in r.message for r in caplog.records)

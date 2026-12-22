@@ -75,7 +75,7 @@ class Supervisor(Contract):
             threshold=crash_threshold if isinstance(crash_threshold, int) else 3,
             window_seconds=crash_window if isinstance(crash_window, (int, float)) else 30.0,
         )
-        self._cooldown_seconds = cooldown_seconds
+        self._cooldown_seconds = self._checked_cooldown(cooldown_seconds)
         self._policy = self._build_policy(recovery, crash_threshold, crash_window)
         self._ladder_lock = threading.RLock()
         self._last_change_at: float | None = None
@@ -174,6 +174,9 @@ class Supervisor(Contract):
         With ``wait_healthy=True`` the call waits up to ``timeout`` seconds for
         the worker to report healthy; if it does not, the worker is stopped,
         the supervisor returns to ``cold`` and ``RuntimeError`` is raised.
+        When the persisted recovery ladder is quarantined, no worker is
+        spawned and no health wait happens: the state is ``quarantined`` and
+        the monitor reprobes on schedule (spec 5.2.17).
         """
         with self._op_lock:
             self.transport.on_supervisor_start()
@@ -675,6 +678,16 @@ class Supervisor(Contract):
                     cfg.setdefault("quick_death", crash_window)
                     cfg.setdefault("post_change_window", crash_window)
         return RecoveryPolicy.from_config(cfg, source="Supervisor recovery")
+
+    @staticmethod
+    def _checked_cooldown(value: Any) -> float:
+        """cooldown_seconds as a non-negative float; a bad value warns and uses 10.0 (F17)."""
+        if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and value >= 0 and value != float("inf")):
+            return float(value)
+        logger.warning("Supervisor cooldown_seconds=%r is not a non-negative number; "
+                       "using 10.0", value)
+        return 10.0
 
     def _recovery_path(self) -> Path:
         """``<snapshot_dir>/recovery.json``: persisted ladder state."""
