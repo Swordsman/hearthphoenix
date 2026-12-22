@@ -27,13 +27,15 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "pytest-asyncio>=0.21"]
+dev = ["pytest>=7.0", "pytest-asyncio>=0.21", "pytest-timeout>=2.1", "build>=1.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["hearthphoenix"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+timeout = 300
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
 ]
