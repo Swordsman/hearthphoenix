@@ -62,7 +62,18 @@ def _contracts_enabled() -> bool:
     Set HEARTH_PHOENIX_CONTRACTS=off or 0 to disable for production performance.
     """
     val = os.environ.get("HEARTH_PHOENIX_CONTRACTS", "on").lower()
-    return val not in ("off", "0", "false", "no")
+    if val in ("off", "0", "false", "no"):
+        return False
+    if val not in _CONTRACTS_ON and val not in _contracts_warned:
+        # spec 5.2.18: an unusable setting warns once and uses the default.
+        _contracts_warned.add(val)
+        logging.getLogger(__name__).warning(
+            "HEARTH_PHOENIX_CONTRACTS=%r is not on/off; using 'on'", val)
+    return True
+
+
+_CONTRACTS_ON = frozenset({"on", "1", "true", "yes", ""})
+_contracts_warned: set[str] = set()
 
 
 class ContractViolationError(AssertionError):

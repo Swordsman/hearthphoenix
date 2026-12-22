@@ -22,7 +22,8 @@ class CliAdapter(InterfaceAdapter):
     the Message as JSON via stdin, and captures stdout as the response.
     Stateless — one subprocess per request.
 
-    Only BACKEND is supported; FRONTEND or BIDIRECTIONAL raises ValueError.
+    Only BACKEND is supported; FRONTEND or BIDIRECTIONAL (or an unknown
+    direction) logs one WARNING and uses BACKEND (spec 5.2.18).
     """
 
     def __init__(
@@ -33,9 +34,12 @@ class CliAdapter(InterfaceAdapter):
         direction: InterfaceDirection | str = InterfaceDirection.BACKEND,
     ) -> None:
         super().__init__(name)
-        direction = coerce_direction(direction)
-        if direction is not InterfaceDirection.BACKEND:
-            raise ValueError("CliAdapter supports BACKEND only")
+        backend = InterfaceDirection.BACKEND
+        direction = coerce_direction(direction, backend, f"CliAdapter {name!r}")
+        if direction is not backend:  # spec 5.2.18: warn and use BACKEND
+            logger.warning("CliAdapter %r supports BACKEND only; direction %r "
+                           "replaced by 'backend'", name, direction.value)
+            direction = backend
         self.cmd = cmd or []
         self._direction = direction
         self._enabled = True

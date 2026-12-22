@@ -376,10 +376,14 @@ def test_lifecycle_second_instance_refused(tmp_path):
 
 
 def test_lifecycle_rejects_pipe_transport(tmp_path):
-    lc = BootstrapLifecycle(tmp_path / "svc")
+    """spec 5.2.18 (F17): a pipe transport no longer raises; the lifecycle
+    swaps the worker to the socket transport in its run dir."""
+    rd = tmp_path / "svc"
+    lc = BootstrapLifecycle(rd)
     for t in ("pipe", "pipe_adapter"):
-        with pytest.raises(ValueError):
-            lc.spawn([sys.executable, "-c", "pass"], {"HEARTH_PHOENIX_TRANSPORT": t})
+        assert lc._without_pipe({"HEARTH_PHOENIX_TRANSPORT": t}) == {
+            "HEARTH_PHOENIX_TRANSPORT": "socket",
+            "HEARTH_PHOENIX_SOCKET_PATH": str(rd.absolute() / "worker.sock")}
 
 
 def test_new_supervisor_adopts_then_config_change_relaunches(tmp_path):

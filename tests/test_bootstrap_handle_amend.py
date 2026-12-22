@@ -143,9 +143,19 @@ def test_env_hash_matches_bootstrap():
     assert BootstrapHandle.env_hash({"A": "1"}) == env_hash({"A": "1"})
 
 
-def test_bad_respawn_raises(tmp_path):
-    with pytest.raises(ValueError):
-        BootstrapHandle.launch(["true"], tmp_path / "s", respawn="bogus")
+def test_bad_respawn_raises(tmp_path, caplog):
+    """spec 5.2.18 (F17): a bad respawn mode no longer raises; it warns and
+    launches in auto mode."""
+    import logging
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.bootstrap_handle"):
+        h = BootstrapHandle.launch(["sleep", "30"], tmp_path / "s", respawn="bogus")
+    try:
+        h.wait_for_daemon(timeout=10)
+        assert h.state()["respawn"] == "auto"
+        assert any("'bogus'" in r.getMessage() and "'auto'" in r.getMessage()
+                   for r in caplog.records)
+    finally:
+        h.shutdown(timeout=15)
 
 
 def test_launch_passthrough_and_lifecycle(tmp_path):

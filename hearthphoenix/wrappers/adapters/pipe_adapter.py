@@ -35,7 +35,8 @@ class PipeAdapter(InterfaceAdapter):
         out_stream: IO[bytes] | None = None,
     ) -> None:
         super().__init__(name)
-        self._direction = coerce_direction(direction)
+        self._direction = coerce_direction(
+            direction, InterfaceDirection.BACKEND, f"PipeAdapter {name!r}")
         self._in_stream = in_stream if in_stream is not None else sys.stdin.buffer
         self._out_stream = out_stream if out_stream is not None else sys.stdout.buffer
         self._frontend_thread: threading.Thread | None = None

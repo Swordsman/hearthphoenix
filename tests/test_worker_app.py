@@ -101,13 +101,25 @@ def test_start_without_run_raises_after_stopping_endpoint(monkeypatch):
     assert stopped
 
 
-def test_unknown_transport_raises_value_error(monkeypatch):
+def test_unknown_transport_raises_value_error(monkeypatch, caplog):
+    """spec 5.2.18 (F17): an unknown transport no longer raises; it warns,
+    serves the default rest endpoint and runs the worker."""
+    import logging
+    from tests.helpers import free_port
     monkeypatch.setenv("HEARTH_PHOENIX_TRANSPORT", "bogus")
+    monkeypatch.setenv("HEARTH_PHOENIX_REST_PORT", str(free_port()))
     old_term = signal.getsignal(signal.SIGTERM)
     old_int = signal.getsignal(signal.SIGINT)
+    ran = []
+    app = WorkerApp()
+    app.run(lambda: ran.append(True))
     try:
-        with pytest.raises(ValueError, match="bogus"):
-            WorkerApp().start()
+        with caplog.at_level(logging.WARNING, logger="hearthphoenix.worker.endpoints"):
+            with pytest.raises(SystemExit) as ei:
+                app.start()
+        assert ei.value.code == 0 and ran == [True]
+        assert any("bogus" in r.getMessage() and "'rest'" in r.getMessage()
+                   for r in caplog.records)
     finally:
         signal.signal(signal.SIGTERM, old_term)
         signal.signal(signal.SIGINT, old_int)

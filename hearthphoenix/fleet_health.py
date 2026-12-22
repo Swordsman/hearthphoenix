@@ -35,6 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .bootstrap_handle import BootstrapHandle
+from .defaults import number_setting
 from .health import HealthResult, HealthStatus
 
 logger = logging.getLogger(__name__)
@@ -448,14 +449,17 @@ class FleetHealthLoop:
     def __init__(self, fleet: FleetManager, interval: float = 10.0,
                  unhealthy_threshold: int = 3, grace: float = 30.0,
                  crash_threshold: int = 3, crash_window: float = 600.0) -> None:
-        if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval <= 0:
-            raise ValueError(f"interval must be a positive float, got {interval!r}")
         self.fleet = fleet
-        self.interval = float(interval)
-        self.unhealthy_threshold = unhealthy_threshold
-        self.grace = float(grace)
+        # spec 5.2.18 (F17): an unusable setting warns once and uses its default.
+        self.interval = number_setting("FleetHealthLoop interval", interval, 10.0,
+                                       minimum=0.0, allow_equal=False)
+        self.unhealthy_threshold = number_setting(
+            "FleetHealthLoop unhealthy_threshold", unhealthy_threshold, 3,
+            integer=True, minimum=1)
+        self.grace = number_setting("FleetHealthLoop grace", grace, 30.0, minimum=0.0)
         self.crash_threshold = crash_threshold
-        self.crash_window = float(crash_window)
+        self.crash_window = number_setting("FleetHealthLoop crash_window", crash_window,
+                                           600.0, minimum=0.0)
         self.token = lockfile.new_token()
         self._checks: dict[str, Check] = {}
         self._stop = threading.Event()
@@ -481,7 +485,12 @@ class FleetHealthLoop:
     def register(self, name: str, check: Check) -> None:
         """Programmatic check for *name*; overrides meta.json and default."""
         if not (isinstance(check, HealthCheck) or callable(check)):
-            raise ValueError(f"check for {name!r} must be a HealthCheck or callable, got {check!r}")
+            # spec 5.2.18: an unusable check is ignored with one WARNING; the
+            # meta.json or default pid probe keeps applying.
+            logger.warning("FleetHealthLoop.register(%r): check %r is not a HealthCheck "
+                           "or callable; ignored, using the meta.json or default probe",
+                           name, check)
+            return
         self._checks[name] = check
 
     def unregister(self, name: str) -> None:

@@ -47,7 +47,8 @@ class SocketAdapter(InterfaceAdapter):
             self.socket_path = ""
             self.port = port or 0
         self.host = host
-        self._direction = coerce_direction(direction)
+        self._direction = coerce_direction(
+            direction, InterfaceDirection.BIDIRECTIONAL, f"SocketAdapter {name!r}")
         self._sock: socket.socket | None = None
         self._server_sock: socket.socket | None = None
         self._connected = False

@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, BinaryIO, Callable, Mapping
 from urllib.parse import urlparse
 
+from ..defaults import default_socket_path, number_setting, runtime_base
 from ..health import HealthResult, HealthStatus
 
 logger = logging.getLogger(__name__)
@@ -197,8 +198,10 @@ class SocketEndpoint(WorkerEndpoint):
 
     def __init__(self, path: str | None = None, host: str = "127.0.0.1",
                  port: int | None = None) -> None:
-        if path is None and port is None:
-            raise ValueError("SocketEndpoint needs a path or a port, got neither")
+        if path is None and port is None:  # spec 5.2.18: default, never raise
+            path = default_socket_path()
+            logger.warning("SocketEndpoint: no path or port given; using Unix socket %s",
+                           path)
         self.path = path
         self.host = host
         self.port = port
@@ -382,36 +385,97 @@ class PipeEndpoint(WorkerEndpoint):
             self._saved_stdout = None
 
 
+DEFAULT_TRANSPORT = "rest"
+DEFAULT_HEARTBEAT_INTERVAL = 1.0
+
+
+def _port_setting(env: Mapping[str, str], key: str, default: int | None) -> int | None:
+    """Port from *env[key]*; unset gives *default*; unusable warns and gives *default*."""
+    raw = env.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        port = int(raw)
+    except (TypeError, ValueError):
+        port = -1
+    if 0 <= port <= 65535:
+        return port
+    logger.warning("%s=%r is not a port number; using %s", key, raw,
+                   default if default is not None else "a Unix socket")
+    return default
+
+
+def _url_endpoint(url: str) -> "HttpEndpoint":
+    """HttpEndpoint for HEARTH_PHOENIX_HTTP_BACKEND_URL; a bad port warns."""
+    parsed = urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        logger.warning("HEARTH_PHOENIX_HTTP_BACKEND_URL=%r has no usable port; "
+                       "using %d", url, DEFAULT_PORT)
+        port = None
+    return HttpEndpoint(parsed.hostname or "127.0.0.1", port or DEFAULT_PORT)
+
+
+def _socket_endpoint(env: Mapping[str, str], name: str) -> "SocketEndpoint":
+    """Socket endpoint from env; with no usable path or port, a default Unix socket."""
+    path = env.get("HEARTH_PHOENIX_SOCKET_PATH")
+    if path:
+        return SocketEndpoint(path=path)
+    port = _port_setting(env, "HEARTH_PHOENIX_SOCKET_PORT", None)
+    if port is not None:
+        return SocketEndpoint(host=env.get("HEARTH_PHOENIX_SOCKET_HOST", "127.0.0.1"),
+                              port=port)
+    path = default_socket_path()
+    logger.warning("transport %r: HEARTH_PHOENIX_SOCKET_PATH and "
+                   "HEARTH_PHOENIX_SOCKET_PORT are not set; using Unix socket %s",
+                   name, path)
+    return SocketEndpoint(path=path)
+
+
+def _file_endpoint(env: Mapping[str, str]) -> "FileEndpoint":
+    """File endpoint from env; a missing heartbeat path or bad interval warns and defaults."""
+    path = env.get("HEARTH_PHOENIX_HEARTBEAT_PATH")
+    if not path:
+        path = str(runtime_base() / f"worker-{os.getpid()}.heartbeat.json")
+        logger.warning("transport 'file': HEARTH_PHOENIX_HEARTBEAT_PATH is not set; "
+                       "using %s", path)
+    interval = number_setting("HEARTH_PHOENIX_HEARTBEAT_INTERVAL",
+                              env.get("HEARTH_PHOENIX_HEARTBEAT_INTERVAL") or None,
+                              DEFAULT_HEARTBEAT_INTERVAL, minimum=0.0, allow_equal=False)
+    return FileEndpoint(path, interval)
+
+
 def endpoint_from_env(env: Mapping[str, str] | None = None) -> WorkerEndpoint:
-    """Build the endpoint selected by ``HEARTH_PHOENIX_TRANSPORT`` (default rest)."""
+    """Build the endpoint selected by ``HEARTH_PHOENIX_TRANSPORT`` (default rest).
+
+    Never raises for configuration (spec 5.2.18, F17): an unknown transport
+    name uses rest; a socket transport with neither path nor port uses the
+    Unix socket ``${XDG_RUNTIME_DIR:-/tmp}/hearthphoenix-<uid>/worker-<pid>.sock``;
+    the file transport without a heartbeat path uses
+    ``worker-<pid>.heartbeat.json`` in that directory; an unusable port or
+    interval uses its default. Each repair logs one WARNING naming the
+    setting and the value used.
+    """
     env = os.environ if env is None else env
-    name = env.get("HEARTH_PHOENIX_TRANSPORT", "rest")
+    name = env.get("HEARTH_PHOENIX_TRANSPORT") or DEFAULT_TRANSPORT
+    if name not in ACCEPTED_TRANSPORTS:
+        logger.warning("HEARTH_PHOENIX_TRANSPORT=%r is not one of %s; using %r",
+                       name, ", ".join(ACCEPTED_TRANSPORTS), DEFAULT_TRANSPORT)
+        name = DEFAULT_TRANSPORT
     if name == "rest":
-        return HttpEndpoint("127.0.0.1", int(env.get("HEARTH_PHOENIX_REST_PORT", DEFAULT_PORT)))
+        return HttpEndpoint("127.0.0.1",
+                            _port_setting(env, "HEARTH_PHOENIX_REST_PORT", DEFAULT_PORT))
     if name == "http_adapter":
         url = env.get("HEARTH_PHOENIX_HTTP_BACKEND_URL")
         if url:
-            parsed = urlparse(url)
-            return HttpEndpoint(parsed.hostname or "127.0.0.1", parsed.port or DEFAULT_PORT)
+            return _url_endpoint(url)
         return HttpEndpoint(env.get("HEARTH_PHOENIX_HTTP_HOST", "127.0.0.1"),
-                            int(env.get("HEARTH_PHOENIX_HTTP_PORT", DEFAULT_PORT)))
+                            _port_setting(env, "HEARTH_PHOENIX_HTTP_PORT", DEFAULT_PORT))
     if name in ("socket", "socket_adapter"):
-        path = env.get("HEARTH_PHOENIX_SOCKET_PATH")
-        if path:
-            return SocketEndpoint(path=path)
-        port = env.get("HEARTH_PHOENIX_SOCKET_PORT")
-        if port:
-            return SocketEndpoint(host=env.get("HEARTH_PHOENIX_SOCKET_HOST", "127.0.0.1"),
-                                  port=int(port))
-        raise ValueError(f"transport {name!r} needs HEARTH_PHOENIX_SOCKET_PATH "
-                         "or HEARTH_PHOENIX_SOCKET_PORT; neither is set")
+        return _socket_endpoint(env, name)
     if name == "file":
-        path = env.get("HEARTH_PHOENIX_HEARTBEAT_PATH")
-        if not path:
-            raise ValueError("transport 'file' needs HEARTH_PHOENIX_HEARTBEAT_PATH")
-        return FileEndpoint(path, float(env.get("HEARTH_PHOENIX_HEARTBEAT_INTERVAL", 1.0)))
+        return _file_endpoint(env)
     if name in ("pipe", "pipe_adapter"):
         return PipeEndpoint()
-    if name in ("cli", "cli_adapter"):
-        return NullEndpoint()
-    raise ValueError(f"unknown transport {name!r}; accepted: {', '.join(ACCEPTED_TRANSPORTS)}")
+    return NullEndpoint()  # cli, cli_adapter

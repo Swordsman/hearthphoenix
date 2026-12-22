@@ -95,7 +95,8 @@ class HttpAdapter(InterfaceAdapter):
         self.port = port
         self.host = host
         self.backend_url = backend_url
-        self._direction = coerce_direction(direction)
+        self._direction = coerce_direction(
+            direction, InterfaceDirection.BIDIRECTIONAL, f"HttpAdapter {name!r}")
         self._server: ThreadingHTTPServer | None = None
         self._server_thread: threading.Thread | None = None
         self._running = False

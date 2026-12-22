@@ -20,6 +20,7 @@ design/mcp-transport-and-herd-manager.md — its fleet commands
 from __future__ import annotations
 
 import logging
+import math
 import os
 import shutil
 import signal
@@ -31,6 +32,7 @@ from typing import Dict, List
 from . import lockfile
 from .bootstrap_handle import BootstrapError, BootstrapHandle
 from .bootstrap import read_state
+from .defaults import number_setting
 from .bootstrap_lifecycle import OWNER_LOCK_NAME
 from .fleet_health import (EVENTS_FILE, HISTORY_FILE, META_FILE,
                            RECOVERY_FILE, FleetHealthLoop, Observation,
@@ -99,6 +101,26 @@ def _read_carried(run_dir: Path) -> tuple[dict | None, dict[str, bytes]]:
     return meta, carried
 
 
+def _launch_settings(name: str, respawn: object, priority: object,
+                     graceful_timeout: object) -> tuple[str, int, float]:
+    """Repair launch settings (spec 5.2.18, F17): never raises.
+
+    An unknown *respawn* uses ``"auto"``, a *priority* that is not an int
+    (numeric strings are parsed) uses 0, and an unusable *graceful_timeout*
+    uses 30.0; each repair logs one WARNING naming the setting and value.
+    """
+    if respawn not in ("auto", "hold"):
+        logger.warning("launch %s: respawn=%r is not 'auto' or 'hold'; using 'auto'",
+                       name, respawn)
+        respawn = "auto"
+    if not isinstance(priority, int) or isinstance(priority, bool):
+        priority = number_setting(f"launch {name}: priority", priority, 0,
+                                  integer=True, minimum=-math.inf)
+    timeout = number_setting(f"launch {name}: graceful_timeout", graceful_timeout,
+                             30.0, minimum=0.0)
+    return str(respawn), int(priority), float(timeout)
+
+
 class FleetManager:
     """Manage a directory of bootstrap-supervised services."""
 
@@ -146,10 +168,8 @@ class FleetManager:
         record keeps its ``changed_at``. meta.history.json, recovery.json
         and events.jsonl are carried into the new dir.
         """
-        if respawn not in ("auto", "hold"):
-            raise ValueError(f"respawn must be 'auto' or 'hold': {respawn!r}")
-        if not isinstance(priority, int) or isinstance(priority, bool):
-            raise ValueError(f"priority must be int: {priority!r}")
+        respawn, priority, graceful_timeout = _launch_settings(
+            name, respawn, priority, graceful_timeout)
         if not name or "/" in name or name in (".", ".."):
             raise ValueError(f"invalid service name: {name!r}")
         run_dir = self.root / name

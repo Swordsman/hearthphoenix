@@ -58,12 +58,13 @@ class Supervisor(Contract):
         of the restart rung's backoff (attempt n >= 2 waits
         ``cooldown_seconds * 2**(n-2)``, capped at 60 s).
         """
-        self.transport = transport
+        self.transport = self._transport_for(transport, lifecycle)
         self.snapshots = snapshot_manager
         self.lifecycle = lifecycle
         self.health_check = health_check
-        self.worker_cmd = worker_cmd or []
         self.worker_path = Path(worker_path) if worker_path else None
+        self.worker_cmd = list(worker_cmd) if worker_cmd else self._default_worker_cmd(
+            self.worker_path)
 
         self._proc: subprocess.Popen | None = None
         self._started = False
@@ -80,6 +81,7 @@ class Supervisor(Contract):
         self._ladder_lock = threading.RLock()
         self._last_change_at: float | None = None
         self._ladder = self._load_ladder()
+        self._pending_failure: Failure | None = None
         self._spawned_at = time.monotonic()
         self._clean_warned: set[tuple[str, str]] = set()
         self._monitor_thread: threading.Thread | None = None
@@ -87,6 +89,37 @@ class Supervisor(Contract):
         self._capability_report: CapabilityReport | None = None
         self._verification_report: VerificationReport | None = None
         self._prior_verification_report: VerificationReport | None = None
+
+    @staticmethod
+    def _default_worker_cmd(worker_path: Path | None) -> list[str]:
+        """worker_cmd derived from worker_path when none is given (spec 5.2.18).
+
+        A ``.py`` file or a directory holding ``__main__.py`` runs under this
+        interpreter; an executable file runs as itself. One WARNING names the
+        command chosen. With nothing to derive from, the empty command stays
+        (there is no sensible program to run).
+        """
+        if worker_path is None:
+            return []
+        if (worker_path.suffix == ".py" and worker_path.is_file()) or (
+                worker_path.is_dir() and (worker_path / "__main__.py").is_file()):
+            cmd = [sys.executable, str(worker_path)]
+        elif worker_path.is_file() and os.access(worker_path, os.X_OK):
+            cmd = [str(worker_path)]
+        else:
+            return []
+        logger.warning("Supervisor worker_cmd is not set; using %s (from worker_path)", cmd)
+        return cmd
+
+    @staticmethod
+    def _transport_for(transport: Transport, lifecycle: Any) -> Transport:
+        """A pipe transport cannot reach a worker under a bootstrap (F9): a
+        BootstrapLifecycle swaps it for a socket transport in its run dir,
+        with one WARNING, instead of failing (spec 5.2.18)."""
+        from .bootstrap_lifecycle import BootstrapLifecycle
+        if isinstance(lifecycle, BootstrapLifecycle):
+            return lifecycle.transport_for(transport)
+        return transport
 
     @property
     def state(self) -> str:
@@ -97,7 +130,8 @@ class Supervisor(Contract):
             running       — worker is up and healthy
             updated       — new version deployed, awaiting health confirmation
             rolling_back  — reverting to safe version
-            degraded      — worker missing, attempting recovery
+            degraded      — worker missing, attempting recovery (after a failed
+                            rollback the recovery ladder continues on its own)
             quarantined   — recovery ladder exhausted: no worker runs except a
                             scheduled reprobe trial (spec 5.2.17); replaces
                             the old ``unrecoverable``, which is never set
@@ -255,16 +289,43 @@ class Supervisor(Contract):
         Returns ``{"success", "action", "state", "health"}`` where ``action`` is
         one of ``commit``, ``rollback``, ``rollback-failed-recovered`` or
         ``rollback-failed`` and ``state`` is the actual state after the call.
-        Raises ``ValueError`` if the supervisor has no ``worker_path``.
+
+        Without a ``worker_path`` it is derived from ``worker_cmd`` (the first
+        argument after the interpreter naming an existing file or directory)
+        with one WARNING (spec 5.2.18); ``ValueError`` only when nothing can
+        be derived.
         """
         with self._op_lock:
             if self.worker_path is None:
-                raise ValueError("update() requires worker_path")
+                self._adopt_derived_worker_path()
             self._write_intent(source_path)
             try:
                 return self._update_locked(source_path)
             finally:
                 self._clear_intent()
+
+    def _derive_worker_path(self) -> Path | None:
+        """First argument of worker_cmd after the interpreter that names an
+        existing file or directory, as an absolute path; None if there is none."""
+        for arg in list(self.worker_cmd)[1:]:
+            if isinstance(arg, (str, os.PathLike)) and str(arg) and Path(arg).exists():
+                return Path(arg).absolute()
+        return None
+
+    def _adopt_derived_worker_path(self) -> None:
+        """Set worker_path from worker_cmd (spec 5.2.18) or raise ValueError.
+
+        The current code is snapshotted and promoted as the safe version when
+        none exists yet, as start() does, so a failed update can roll back.
+        """
+        derived = self._derive_worker_path()
+        if derived is None:
+            raise ValueError("update() requires worker_path")
+        logger.warning("Supervisor worker_path is not set; using %s (from worker_cmd)",
+                       derived)
+        self.worker_path = derived
+        if self.snapshots.get_safe_path() is None:
+            self.snapshots.promote(self.snapshots.snapshot(derived, label="auto-derived"))
 
     INTENT_NAME = "update.intent"
 
@@ -306,6 +367,7 @@ class Supervisor(Contract):
         )
 
     def _update_locked(self, source_path: str | Path) -> dict[str, Any]:
+        self._take_pending_failure()  # a new deliberate change supersedes it
         source_path = Path(source_path).expanduser().resolve()
         if not source_path.exists():
             raise FileNotFoundError(f"Source path does not exist: {source_path}")
@@ -384,7 +446,14 @@ class Supervisor(Contract):
         return self._attempt_recovery_after_rollback(rollback_result)
 
     def _attempt_recovery_after_rollback(self, health: HealthResult) -> dict[str, Any]:
-        """Enter DEGRADED and attempt a cold restart from worker_cmd."""
+        """Enter DEGRADED and attempt a cold restart from worker_cmd.
+
+        When the cold restart fails too, the outcome is handed to the
+        recovery ladder (spec 5.2.17: no runtime step waits on a human): a
+        failure is queued for the monitor, which continues with rollback,
+        older, clean and finally quarantine with reprobe. The returned dict
+        keeps its documented ``rollback-failed`` shape.
+        """
         self._set_state("degraded")
         if self.worker_cmd:
             config = self.transport.configure()
@@ -401,14 +470,34 @@ class Supervisor(Contract):
             except Exception:
                 logger.exception("Cold restart failed after rollback failure")
         with self._lock:
-            self._started = False
+            self._proc = None
             self._state = "degraded"
+            started = self._started
+        if started:
+            self._queue_ladder_failure()
         return {"success": False, "action": "rollback-failed", "state": self.state, "health": health}
+
+    def _queue_ladder_failure(self) -> None:
+        """Queue a post-change failure for the monitor's ladder (rollback-failed path)."""
+        now = time.time()
+        with self._ladder_lock:
+            self._pending_failure = Failure(
+                at=now, exit_code=None, signal=None, uptime=0.0, alive=False,
+                since_change=0.0)
+        logger.warning("Update rollback and cold restart failed; the recovery ladder "
+                       "takes over (rollback, older, clean, quarantine with reprobe)")
+
+    def _take_pending_failure(self) -> Failure | None:
+        """Pop the failure queued by the rollback-failed path, if any."""
+        with self._ladder_lock:
+            failure, self._pending_failure = self._pending_failure, None
+        return failure
 
     def stop(self) -> None:
         """Stop the supervisor and worker, leaving no live worker behind."""
         with self._op_lock:
             self._stop_event.set()
+            self._take_pending_failure()
             with self._lock:
                 self._started = False
                 self._state = "cold"
@@ -590,6 +679,11 @@ class Supervisor(Contract):
         """Swap injected dependencies without restarting the supervisor process."""
         with self._op_lock:
             # Gap 1.8: validate new transport before swapping, release lock during hooks
+            if transport is not None or lifecycle is not None:
+                adapted = self._transport_for(transport or self.transport,
+                                              lifecycle or self.lifecycle)
+                if adapted is not (transport or self.transport):
+                    transport = adapted
             if transport is not None:
                 # Validate before any swap
                 transport.configure()
@@ -809,7 +903,11 @@ class Supervisor(Contract):
         if not started or state in ("updated", "rolling_back"):
             return
         if proc is None:
-            self._maybe_reprobe()
+            pending = self._take_pending_failure()
+            if pending is not None:
+                self._recover(None, pending)
+            else:
+                self._maybe_reprobe()
             return
         rc = proc.poll()
         if rc is None:
