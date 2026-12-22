@@ -83,6 +83,7 @@ def test_socket_frontend_backend_roundtrip(echo_daemon_socket):
         daemon_cmd=[],
         backend=backend,
         frontends=[frontend],
+        manage_daemon=False,
     )
 
     try:
@@ -118,6 +119,7 @@ def test_http_frontend_socket_backend(echo_daemon_socket):
         daemon_cmd=[],
         backend=backend,
         frontends=[frontend],
+        manage_daemon=False,
     )
 
     try:
@@ -152,6 +154,7 @@ def test_health_check(echo_daemon_socket):
         daemon_cmd=[],
         backend=backend,
         frontends=[frontend],
+        manage_daemon=False,
     )
 
     try:
@@ -191,6 +194,7 @@ def test_toggle_frontend(echo_daemon_socket):
         daemon_cmd=[],
         backend=backend,
         frontends=[socket_fe, http_fe],
+        manage_daemon=False,
     )
 
     try:
@@ -235,6 +239,7 @@ def test_stop_cleans_up():
         daemon_cmd=[],
         backend=backend,
         frontends=[frontend],
+        manage_daemon=False,
     )
 
     # Stopping before start should be safe
@@ -260,6 +265,7 @@ def test_passthrough_socket_to_socket(echo_daemon_socket):
         daemon_cmd=[],
         backend=backend,
         frontends=[frontend],
+        manage_daemon=False,
     )
 
     try:
