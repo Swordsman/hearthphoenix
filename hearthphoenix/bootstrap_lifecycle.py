@@ -19,12 +19,15 @@ import logging
 import os
 import signal
 import subprocess
+import hashlib
 import time
 from pathlib import Path
 
 from . import lockfile
 from .bootstrap_handle import BootstrapError, BootstrapHandle
+from .lifecycle import WorkerLifecycle
 from .procid import same_process
+from .snapshot import replace_path
 
 logger = logging.getLogger(__name__)
 
@@ -247,3 +250,180 @@ class OwnerLock:
         """Best-effort delete of the lock if it still carries our token."""
         if self.path is not None:
             lockfile.release(self.path, self.token)
+
+
+PIPE_TRANSPORTS = ("pipe", "pipe_adapter")
+
+
+def config_hash(config: dict[str, str]) -> str:
+    """sha256 hex of *config* as sorted-key JSON (spec 5.2.13, F12)."""
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+class BootstrapLifecycle(WorkerLifecycle):
+    """WorkerLifecycle whose worker runs under a hold-mode bootstrap.
+
+    ``spawn`` runs the adoption protocol against ``run_dir``: attach a live
+    matching daemon, FIFO-spawn when held-dead or stopped, or relaunch the
+    bootstrap (after group-killing any orphaned daemon) when it is dead or
+    its recorded ``config_hash`` differs from the requested config's.
+    The worker env is ``os.environ`` plus *config*, fixed at bootstrap
+    launch; a config change therefore always cycles the bootstrap.
+    """
+
+    def __init__(self, run_dir: Path | str, graceful_timeout: float = 5.0,
+                 spawn_timeout: float = 10.0) -> None:
+        super().__init__()
+        self.run_dir = Path(run_dir)
+        self.graceful_timeout = float(graceful_timeout)
+        self.spawn_timeout = float(spawn_timeout)
+        self.owner = OwnerLock()
+
+    # -- observation ------------------------------------------------------
+
+    def _handle(self) -> BootstrapHandle:
+        return BootstrapHandle.attach(self.run_dir)
+
+    def _state(self) -> dict | None:
+        try:
+            st = json.loads((self.run_dir / "state.json").read_text())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            logger.warning("state file unreadable in %s: %s", self.run_dir, e)
+            return None
+        return st if isinstance(st, dict) else None
+
+    @staticmethod
+    def _gen(st: dict | None) -> int:
+        g = (st or {}).get("generation", 0)
+        return g if isinstance(g, int) and not isinstance(g, bool) else 0
+
+    def _make_proxy(self, gen: int) -> BootstrapProcessProxy:
+        return BootstrapProcessProxy(self.run_dir, gen,
+                                     stop_timeout=self.graceful_timeout + 10.0)
+
+    # -- adoption protocol ------------------------------------------------
+
+    def spawn(self, cmd: list[str], config: dict[str, str]) -> BootstrapProcessProxy:
+        """Attach, FIFO-spawn or relaunch; return a proxy pinned at the new generation.
+
+        Raises:
+            ValueError: pipe transports cannot run under a bootstrap (F9).
+            BootstrapError: owner lock held by a live foreign owner, or the
+                daemon was not observed within ``spawn_timeout``.
+        """
+        if config.get("HEARTH_PHOENIX_TRANSPORT") in PIPE_TRANSPORTS:
+            raise ValueError("pipe transports cannot run under a bootstrap")
+        self.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.owner.claim_owner(self.run_dir)
+        want = config_hash(config)
+        st = self._state()
+        alive = st is not None and BootstrapProcessProxy._bootstrap_alive(st)
+        if alive and st.get("config_hash") != want:
+            logger.info("config hash changed in %s; shutting bootstrap down", self.run_dir)
+            self._handle().shutdown(timeout=self.graceful_timeout + 10.0)
+            alive = False
+        elif alive and BootstrapProcessProxy._daemon_running(st):
+            gen = self._gen(st)
+            logger.info("adopting live daemon in %s at generation %d (attach)",
+                        self.run_dir, gen)
+            return self._make_proxy(gen)
+        if alive:
+            gen = self._gen(st)
+            logger.info("daemon %s in %s; FIFO spawn after generation %d",
+                        st.get("status"), self.run_dir, gen)
+            self._handle().spawn(argv=list(cmd), expect_generation=gen, wait=False)
+            return self._await(self._handle(), gen)
+        return self._relaunch(cmd, config, want)
+
+    def _relaunch(self, cmd: list[str], config: dict[str, str],
+                  want: str) -> BootstrapProcessProxy:
+        st = self._state()
+        self._kill_orphan(st)
+        prior = self._gen(self._state())
+        env = os.environ.copy()
+        env.update(config)
+        logger.info("launching fresh hold-mode bootstrap in %s", self.run_dir)
+        h = BootstrapHandle.launch(list(cmd), self.run_dir,
+                                   graceful_timeout=self.graceful_timeout,
+                                   respawn="hold", env=env, config_hash=want)
+        try:
+            return self._await(h, prior)
+        except BootstrapError:
+            if h.proc is not None and h.proc.poll() is None:
+                try:
+                    h.shutdown(timeout=self.graceful_timeout + 5.0)
+                except BootstrapError:
+                    h.proc.kill()
+                    h.proc.wait()
+            raise
+
+    def _await(self, h: BootstrapHandle, prior: int) -> BootstrapProcessProxy:
+        """Block until generation > *prior* with a live daemon, else BootstrapError."""
+        deadline = time.monotonic() + self.spawn_timeout
+        gen = h.wait_for_generation(prior + 1, timeout=self.spawn_timeout)
+        while True:
+            st = self._state()
+            if st is not None and BootstrapProcessProxy._daemon_running(st):
+                gen = self._gen(st)
+                break
+            if time.monotonic() >= deadline:
+                raise BootstrapError(
+                    f"daemon in {self.run_dir} not running within {self.spawn_timeout}s")
+            time.sleep(0.05)
+        logger.info("daemon up in %s at generation %d", self.run_dir, gen)
+        return self._make_proxy(gen)
+
+    def _kill_orphan(self, st: dict | None) -> None:
+        """SIGTERM then SIGKILL the recorded daemon group if its procid lives."""
+        if st is None:
+            return
+        d = st.get("daemon") or {}
+        pid = d.get("pid")
+        if not (isinstance(pid, int) and same_process(pid, d.get("start_jiffies"))):
+            return
+        logger.info("killing orphaned daemon group %s in %s", d.get("pgid"), self.run_dir)
+        BootstrapProcessProxy._signal_group(st, signal.SIGTERM)
+        deadline = time.monotonic() + self.graceful_timeout
+        while time.monotonic() < deadline:
+            if not same_process(pid, d.get("start_jiffies")):
+                return
+            time.sleep(0.05)
+        BootstrapProcessProxy._signal_group(st, signal.SIGKILL)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and same_process(pid, d.get("start_jiffies")):
+            time.sleep(0.05)
+
+    # -- WorkerLifecycle overrides ------------------------------------------
+
+    def kill(self, proc, graceful_timeout: float = 5.0) -> bool:
+        """Stop a proxy's daemon via make-it-stop; plain Popens use the base kill."""
+        if not isinstance(proc, BootstrapProcessProxy):
+            return super().kill(proc, graceful_timeout)
+        if proc.poll() is not None:
+            return True
+        try:
+            proc.terminate()
+            return True
+        except BootstrapError as e:
+            logger.warning("graceful stop failed in %s (%s); killing", self.run_dir, e)
+            proc.kill()
+            return False
+
+    def reset(self) -> None:
+        """CAS-stop the daemon if the bootstrap is alive (F15)."""
+        st = self._state()
+        if st is None or not BootstrapProcessProxy._bootstrap_alive(st):
+            return
+        if BootstrapProcessProxy._daemon_running(st):
+            logger.info("reset: stopping daemon in %s", self.run_dir)
+            self._make_proxy(self._gen(st)).terminate()
+
+    def rollback_and_restart(self, safe_path: Path, target_path: Path,
+                             cmd: list[str], config: dict[str, str]) -> BootstrapProcessProxy:
+        """Restore the safe version, stop any running daemon, then spawn."""
+        logger.info("Rolling back to safe version: %s -> %s", safe_path, target_path)
+        replace_path(safe_path, target_path)
+        self.reset()
+        return self.spawn(cmd, config)
