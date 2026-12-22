@@ -139,7 +139,7 @@ class PipeTransport(Transport):
                 )
             status = (
                 HealthStatus.HEALTHY
-                if data.get("status") == "healthy"
+                if data.get("status") in ("ok", "healthy")
                 else HealthStatus.UNHEALTHY
             )
             return HealthResult(status=status, message=str(data))
