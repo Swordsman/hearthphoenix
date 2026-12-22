@@ -62,8 +62,9 @@ class Supervisor(Contract):
         self.snapshots = snapshot_manager
         self.lifecycle = lifecycle
         self.health_check = health_check
-        self.worker_cmd = worker_cmd or []
         self.worker_path = Path(worker_path) if worker_path else None
+        self.worker_cmd = list(worker_cmd) if worker_cmd else self._default_worker_cmd(
+            self.worker_path)
 
         self._proc: subprocess.Popen | None = None
         self._started = False
@@ -88,6 +89,27 @@ class Supervisor(Contract):
         self._capability_report: CapabilityReport | None = None
         self._verification_report: VerificationReport | None = None
         self._prior_verification_report: VerificationReport | None = None
+
+    @staticmethod
+    def _default_worker_cmd(worker_path: Path | None) -> list[str]:
+        """worker_cmd derived from worker_path when none is given (spec 5.2.18).
+
+        A ``.py`` file or a directory holding ``__main__.py`` runs under this
+        interpreter; an executable file runs as itself. One WARNING names the
+        command chosen. With nothing to derive from, the empty command stays
+        (there is no sensible program to run).
+        """
+        if worker_path is None:
+            return []
+        if (worker_path.suffix == ".py" and worker_path.is_file()) or (
+                worker_path.is_dir() and (worker_path / "__main__.py").is_file()):
+            cmd = [sys.executable, str(worker_path)]
+        elif worker_path.is_file() and os.access(worker_path, os.X_OK):
+            cmd = [str(worker_path)]
+        else:
+            return []
+        logger.warning("Supervisor worker_cmd is not set; using %s (from worker_path)", cmd)
+        return cmd
 
     @staticmethod
     def _transport_for(transport: Transport, lifecycle: Any) -> Transport:

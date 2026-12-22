@@ -25,7 +25,7 @@ from pathlib import Path
 
 from . import lockfile
 from .bootstrap_handle import BootstrapError, BootstrapHandle
-from .defaults import UNIX_PATH_MAX, ensure_private_dir
+from .defaults import UNIX_PATH_MAX, ensure_private_dir, number_setting
 from .lifecycle import WorkerLifecycle
 from .procid import same_process
 from .snapshot import replace_path
@@ -53,9 +53,15 @@ class BootstrapProcessProxy:
             raise ValueError(f"pinned_generation must be int: {pinned_generation!r}")
         self.run_dir = Path(run_dir)
         self.pinned_generation = pinned_generation
-        self.stop_timeout = float(stop_timeout)
-        self.poll_interval = float(poll_interval)
-        self.resend_interval = float(resend_interval)
+        # spec 5.2.18 (F17): an unusable setting warns once and uses its default.
+        self.stop_timeout = number_setting("BootstrapProcessProxy stop_timeout",
+                                           stop_timeout, 15.0, minimum=0.0)
+        self.poll_interval = number_setting("BootstrapProcessProxy poll_interval",
+                                            poll_interval, 0.05, minimum=0.0,
+                                            allow_equal=False)
+        self.resend_interval = number_setting("BootstrapProcessProxy resend_interval",
+                                              resend_interval, 1.0, minimum=0.0,
+                                              allow_equal=False)
         self._handle = BootstrapHandle.attach(self.run_dir)
         self.returncode: int | None = None
         self._superseded = False
@@ -289,8 +295,12 @@ class BootstrapLifecycle(WorkerLifecycle):
                  spawn_timeout: float = 10.0) -> None:
         super().__init__()
         self.run_dir = Path(run_dir)
-        self.graceful_timeout = float(graceful_timeout)
-        self.spawn_timeout = float(spawn_timeout)
+        # spec 5.2.18 (F17): an unusable setting warns once and uses its default.
+        self.graceful_timeout = number_setting("BootstrapLifecycle graceful_timeout",
+                                               graceful_timeout, 5.0, minimum=0.0)
+        self.spawn_timeout = number_setting("BootstrapLifecycle spawn_timeout",
+                                            spawn_timeout, 10.0, minimum=0.0,
+                                            allow_equal=False)
         self.owner = OwnerLock()
 
     # -- observation ------------------------------------------------------

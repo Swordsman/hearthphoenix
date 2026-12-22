@@ -585,3 +585,58 @@ def test_daemon_wrapper_bad_settings(caplog, kw, attr, value):
         assert w.state == "running"
     finally:
         w.stop()
+
+
+# -- Supervisor worker_cmd from worker_path; bootstrap lifecycle numbers -------
+
+
+def test_supervisor_worker_cmd_derived_from_worker_path(tmp_path, caplog):
+    from hearthphoenix.snapshot import SnapshotManager
+    from hearthphoenix.supervisor import Supervisor
+    from tests.test_supervisor_ops import FakeLifecycle, FakeTransport
+    worker = tmp_path / "w.py"
+    worker.write_text("x = 1\n")
+    ref: list = []
+    lc = FakeLifecycle(ref)
+    snaps = SnapshotManager(tmp_path / "snaps")
+    with caplog.at_level(logging.WARNING):
+        sup = Supervisor(FakeTransport(ref), snaps, lc, worker_path=worker)
+    ref.append(sup)
+    assert sup.worker_cmd == [sys.executable, str(worker)]
+    one_warning(caplog, "worker_cmd", str(worker))
+    seen = []
+    lc.spawn_hook = lambda: seen.append(True)
+    sup.start()
+    try:
+        assert seen and sup.state == "running"
+    finally:
+        sup.stop()
+
+
+@pytest.mark.parametrize("cls_name,kw,attr,value", [
+    ("BootstrapLifecycle", {"graceful_timeout": "x"}, "graceful_timeout", 5.0),
+    ("BootstrapLifecycle", {"spawn_timeout": 0}, "spawn_timeout", 10.0),
+])
+def test_bootstrap_lifecycle_bad_numbers(tmp_path, caplog, cls_name, kw, attr, value):
+    from hearthphoenix import bootstrap_lifecycle as bl
+    with caplog.at_level(logging.WARNING):
+        obj = getattr(bl, cls_name)(tmp_path / "svc", **kw)
+    assert getattr(obj, attr) == value
+    one_warning(caplog, f"{attr}=", repr(value))
+
+
+@pytest.mark.parametrize("kw,attr,value", [
+    ({"stop_timeout": "x"}, "stop_timeout", 15.0),
+    ({"poll_interval": 0}, "poll_interval", 0.05),
+    ({"resend_interval": -1}, "resend_interval", 1.0),
+])
+def test_bootstrap_proxy_bad_numbers(tmp_path, caplog, kw, attr, value):
+    from hearthphoenix.bootstrap_lifecycle import BootstrapProcessProxy
+    (tmp_path / "svc").mkdir()
+    (tmp_path / "svc" / "state.json").write_text(json.dumps(
+        {"status": "stopped", "generation": 1, "daemon": None}))
+    with caplog.at_level(logging.WARNING):
+        proxy = BootstrapProcessProxy(tmp_path / "svc", 1, **kw)
+    assert getattr(proxy, attr) == value
+    one_warning(caplog, f"{attr}=", repr(value))
+    assert proxy.poll() is not None  # no bootstrap there: reads as exited
