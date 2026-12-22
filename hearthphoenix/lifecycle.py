@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from .contracts import Contract
 from .health import HealthResult, HealthStatus
+from .snapshot import replace_path
 
 logger = logging.getLogger(__name__)
 
@@ -181,15 +182,6 @@ class WorkerLifecycle(Contract):
     ) -> subprocess.Popen:
         """Restore safe version to target_path and spawn a new worker."""
         logger.info("Rolling back to safe version: %s -> %s", safe_path, target_path)
-        if target_path.exists():
-            if target_path.is_dir():
-                shutil.rmtree(target_path)
-            else:
-                target_path.unlink()
-
-        if safe_path.is_dir():
-            shutil.copytree(safe_path, target_path)
-        else:
-            shutil.copy2(safe_path, target_path)
+        replace_path(safe_path, target_path)
 
         return self.spawn(cmd, config)
