@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import logging
 import re
 import shutil
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -14,6 +16,54 @@ from pathlib import Path
 from .contracts import Contract, ContractViolationError, precondition, postcondition
 
 logger = logging.getLogger(__name__)
+
+
+def replace_path(source: str | Path, target: str | Path) -> None:
+    """Copy ``source`` over ``target`` so ``target`` is never missing.
+
+    Files are copied to a sibling temp file and moved with ``os.replace``.
+    Directories are copied into a sibling temp directory; the current target
+    is renamed to ``<name>.hp-prev``, the temp directory is renamed to the
+    target, then ``<name>.hp-prev`` is deleted. At every point either the
+    target or ``<name>.hp-prev`` exists.
+    """
+    source = Path(source)
+    target = Path(target)
+    parent = target.parent
+    if source.is_dir():
+        tmp = Path(tempfile.mkdtemp(prefix=f".{target.name}.", suffix=".hp-tmp", dir=parent))
+        tmp.rmdir()
+        prev = parent / f"{target.name}.hp-prev"
+        try:
+            shutil.copytree(source, tmp)
+            if prev.exists() or prev.is_symlink():
+                if prev.is_dir() and not prev.is_symlink():
+                    shutil.rmtree(prev)
+                else:
+                    prev.unlink()
+            had_target = target.exists() or target.is_symlink()
+            if had_target:
+                os.rename(target, prev)
+            os.rename(tmp, target)
+        finally:
+            if tmp.exists():
+                shutil.rmtree(tmp, ignore_errors=True)
+        if prev.exists() or prev.is_symlink():
+            if prev.is_dir() and not prev.is_symlink():
+                shutil.rmtree(prev, ignore_errors=True)
+            else:
+                prev.unlink()
+        return
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".hp-tmp", dir=parent)
+    os.close(fd)
+    try:
+        shutil.copy2(source, tmp_name)
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        os.replace(tmp_name, target)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
 
 
 @dataclass(frozen=True)
@@ -126,16 +176,7 @@ class SnapshotManager(Contract):
                 raise ContractViolationError("No safe snapshot available to restore")
 
             dest = Path(target_path).expanduser().resolve()
-            if dest.exists():
-                if dest.is_dir():
-                    shutil.rmtree(dest)
-                else:
-                    dest.unlink()
-
-            if safe.is_dir():
-                shutil.copytree(safe, dest)
-            else:
-                shutil.copy2(safe, dest)
+            replace_path(safe.resolve(), dest)
 
         logger.info("Restored %s -> %s", safe, dest)
         return dest

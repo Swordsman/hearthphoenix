@@ -110,10 +110,8 @@ class SocketAdapter(InterfaceAdapter):
                 metadata={"source": self.name, "error_code": "NOT_CONNECTED"},
             )
         try:
-            s.settimeout(timeout)
             req = json.dumps({"action": message.action, "payload": message.payload}).encode("utf-8")
-            s.sendall(req + b"\n")
-            resp_data = s.recv(65536)
+            resp_data = self._exchange(req + b"\n", timeout, 65536)
             if not resp_data:
                 return Message(
                     action="error",
@@ -153,10 +151,8 @@ class SocketAdapter(InterfaceAdapter):
                 message="Cannot connect to socket",
             )
         try:
-            s.settimeout(timeout)
             req = json.dumps({"action": "health"}).encode("utf-8")
-            s.sendall(req + b"\n")
-            resp = s.recv(4096)
+            resp = self._exchange(req + b"\n", timeout, 4096)
             data = json.loads(resp.decode("utf-8"))
             status = (
                 HealthStatus.HEALTHY
@@ -218,6 +214,42 @@ class SocketAdapter(InterfaceAdapter):
     def _start_backend(self) -> None:
         """Connect to the daemon socket lazily on first send()."""
         pass  # Connection happens in _ensure_connected()
+
+    def _drop_socket(self) -> None:
+        with self._lock:
+            if self._sock is not None:
+                try:
+                    self._sock.close()
+                except Exception:
+                    pass
+                self._sock = None
+            self._connected = False
+
+    def _exchange(self, data: bytes, timeout: float, bufsize: int) -> bytes:
+        """Send one request and read one reply, reconnecting once if the
+        cached connection was closed by the peer. Timeouts are never retried
+        (a slow daemon must not receive the request twice)."""
+        for attempt in (0, 1):
+            s = self._ensure_connected()
+            if s is None:
+                raise ConnectionError("not_connected")
+            try:
+                s.settimeout(timeout)
+                s.sendall(data)
+                resp = s.recv(bufsize)
+            except socket.timeout:
+                raise
+            except OSError:
+                self._drop_socket()
+                if attempt:
+                    raise
+                continue
+            if resp:
+                return resp
+            self._drop_socket()
+            if attempt:
+                return resp
+        return b""
 
     def _ensure_connected(self) -> socket.socket | None:
         if self._sock is not None:

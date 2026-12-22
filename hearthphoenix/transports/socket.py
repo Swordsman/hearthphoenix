@@ -65,17 +65,48 @@ class SocketTransport(Transport):
             self._connected = False
             return None
 
+    def _drop_socket(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+        self._connected = False
+
+    def _exchange(self, data: bytes, timeout: float) -> bytes:
+        """One request/reply; reconnect once if the peer closed the cached
+        connection. Timeouts are not retried."""
+        for attempt in (0, 1):
+            s = self._connect()
+            if s is None:
+                raise ConnectionError("not_connected")
+            try:
+                s.settimeout(timeout)
+                s.sendall(data)
+                resp = s.recv(4096)
+            except socket.timeout:
+                raise
+            except OSError:
+                self._drop_socket()
+                if attempt:
+                    raise
+                continue
+            if resp:
+                return resp
+            self._drop_socket()
+            if attempt:
+                return resp
+        return b""
+
     def health_check(self, timeout: float) -> HealthResult:
-        s = self._connect()
-        if s is None:
+        if self._connect() is None:
             return HealthResult(
                 status=HealthStatus.UNHEALTHY, message="Cannot connect to socket"
             )
         try:
-            s.settimeout(timeout)
             req = json.dumps({"action": "health"}).encode("utf-8")
-            s.sendall(req + b"\n")
-            resp = s.recv(4096)
+            resp = self._exchange(req + b"\n", timeout)
             data = json.loads(resp.decode("utf-8"))
             status = (
                 HealthStatus.HEALTHY
