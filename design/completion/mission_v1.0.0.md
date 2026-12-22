@@ -2,13 +2,13 @@
 
 Status: normative for intent. Companion documents in this directory: `spec_v1.0.0.md` (mechanism), `scenarios_v1.0.0.md`, `walkthrough_v1.0.0.md`, and the four structural companions.
 
-## What the project is
+## 1. What the project is
 
 HearthPhoenix is a zero-dependency Python library and command-line tool for keeping long-running processes alive and replaceable. A supervisor owns a disposable worker process and can swap in a new version of it transactionally: snapshot the current code, start the new one, prove it healthy, and commit, or restore the last known good version on failure. A bootstrap process holds a daemon's process tree together across the daemon's own restarts, and a fleet layer manages many bootstrapped services from one directory, with health-driven restarts and an MCP interface so agents can operate the fleet. A wrapper layer puts several network interfaces in front of an external daemon that cannot be modified.
 
 This cycle takes the library from "most parts exist and the unit suite is green" to "every documented feature works end to end, is tested by evidence a second party checked, and is installable as a package with a `hearthphoenix` command."
 
-## The problem it solves
+## 2. The problem it solves
 
 Today the unit suite passes (276 tests), yet the library's headline feature does not work when used as documented. A verified audit (`NOTES/recon-log-2026-12-01.md`, re-checked on 2026-12-22) found:
 
@@ -20,7 +20,7 @@ Today the unit suite passes (276 tests), yet the library's headline feature does
 
 A user who follows the docs gets a supervisor that rolls back healthy code, a CLI that does not exist, and examples that fail. That is the gap this cycle closes.
 
-## What the system does (at cycle end)
+## 3. What the system does (at cycle end)
 
 Facts the cycle must make true, each proven by a test:
 
@@ -37,7 +37,7 @@ Facts the cycle must make true, each proven by a test:
 
 Aspirational and explicitly not promised by this cycle: Windows and macOS support beyond the existing best effort, a continuous-integration service, and anything listed as out of scope in the fleet spec.
 
-## Why this architecture
+## 4. Why this architecture
 
 - **Policy and mechanism stay separate.** The supervisor decides (crash-loop limits, rollback, hotswap); the bootstrap does (spawn, kill, reap, survive). They meet at the existing lifecycle seam, so the supervisor's transactional core is not rewritten. This was decided in the fleet spec and is kept.
 - **Observed state over cached state.** Every layer re-derives its decisions from the state file, process identity and generation each time it acts. That one rule gives adoption, crash-transparent managers and safe concurrent commands without special cases.
@@ -45,15 +45,15 @@ Aspirational and explicitly not promised by this cycle: Windows and macOS suppor
 - **Pure standard library.** Zero runtime dependencies keeps the library deployable anywhere Python runs, including inside the processes it supervises. The s-expression features stay an optional import of the separate `pisces` package.
 - **Fix the code when it breaks a sensible intent; fix the docs when the code is the better design.** Each audited contradiction gets one recorded decision, so no contradiction survives in either direction.
 
-## Competitive position
+## 5. Competitive position
 
 HearthPhoenix replaces hand-rolled restart loops, `systemd` units written per script, and ad hoc "kill and relaunch" scripts for Python services that need to be updated without losing state or uptime. Unlike general process managers (supervisord, systemd, PM2) it understands code versions: it snapshots, health-gates and rolls back an update as one transaction, and it states per operation what it can guarantee about a given worker.
 
-## Cooperative position
+## 6. Cooperative position
 
 It runs alongside existing tooling rather than replacing it. A fleet root can itself be started by systemd or a container entrypoint. Workers can be any executable; the SDK is optional sugar for Python workers. The MCP herd server lets agent frameworks operate the fleet through a standard protocol. Logs are plain files that work with logrotate.
 
-## Invariants
+## 7. Invariants
 
 - Zero runtime dependencies: the installed package imports only the Python standard library; `pisces` is optional and imported lazily.
 - Every process has exactly one restart authority at any moment; authorities form a chain, never siblings over the same process.
