@@ -65,6 +65,35 @@ python -m build
 
 There are no linting, formatting, or type-checking commands configured in the project yet (no ruff, mypy, black, or similar in pyproject.toml).
 
+## Command Line
+
+The `hearthphoenix` console script (`python -m hearthphoenix` is equivalent) is a thin
+argparse dispatcher. Exit codes: 0 success, 1 operational failure, 2 usage error.
+`--root DIR` may go before or after the subcommand; it defaults to
+`$HEARTH_PHOENIX_FLEET_ROOT`, and an explicit flag wins. A malformed optional value
+(for example `--priority abc`, `--respawn bogus`, `--interval -1`, invalid `--health-json`,
+an `--env` entry without `=`) logs one WARNING naming the flag and the default used, then
+proceeds (spec 5.2.18).
+
+| Command | What it does |
+|---------|--------------|
+| `hearthphoenix fleet launch [--group G] [--priority N] [--respawn auto\|hold] [--health-json JSON] [--env KEY=VALUE]... [--graceful-timeout S] NAME [--] CMD...` | `FleetManager.launch`; flags land in `meta.json`. With `--`, options may also follow NAME. |
+| `hearthphoenix fleet status [NAME]` | Unified status payload of one or all services |
+| `hearthphoenix fleet status-running` / `status-stopped` / `status-error` / `status-degraded` | Filtered views, one per `FleetManager.status_*` method |
+| `hearthphoenix fleet restart NAME` | Cycle the daemon; resurrects a stopped service from `meta.json` |
+| `hearthphoenix fleet stop NAME [--keep-bootstrap] [--timeout S]` | Stop one service (unknown NAME: exit 1) |
+| `hearthphoenix fleet shutdown [--timeout S]` | Ordered stop: ascending priority, then name |
+| `hearthphoenix fleet stop-all [--timeout S]` | Emergency unordered stop |
+| `hearthphoenix fleet list` / `fleet health` | Known services / latest `health.json` of each |
+| `hearthphoenix fleet watch [--interval S]` | `FleetHealthLoop` in the foreground; SIGTERM ends it with exit 0; a second watcher on one root exits 1 |
+| `hearthphoenix bootstrap NAME --root DIR [--respawn MODE] -- CMD...` | Sugar for `fleet launch` (other launch flags are forwarded too) |
+| `hearthphoenix bootstrap --fifo F --state S -- CMD...` | Raw bootstrap in the foreground: `--fifo` or `--state` before `--` selects raw mode |
+| `hearthphoenix mcp MODULE:CLASS` | Serve a worker class over MCP stdio |
+| `hearthphoenix herd --root DIR` | Serve `FleetManager(root)` over MCP stdio |
+
+`python -m hearthphoenix.fleet --root DIR ...` accepts the same fleet subcommands. `fleet watch`
+and `herd` are long-running; the supported deployment runs each as an auto-mode fleet service.
+
 ## Project Directory Structure
 
 ```
@@ -219,6 +248,7 @@ class MyWorker(WorkerContract):
 | `HEARTH_PHOENIX_TRANSPORT` | Transport selection for worker auto-discovery | `rest` |
 | `HEARTH_PHOENIX_LOG_FORMAT` | `text` or `json` | `text` |
 | `HEARTH_PHOENIX_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` |
+| `HEARTH_PHOENIX_FLEET_ROOT` | Default fleet root for `hearthphoenix fleet`, `bootstrap` (sugar) and `herd` | unset (then `--root` is required) |
 
 Transport-specific variables (e.g., `HEARTH_PHOENIX_REST_PORT`, `HEARTH_PHOENIX_SOCKET_PATH`) are injected by each transport's `configure()` method.
 

@@ -485,57 +485,13 @@ class FleetManager:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI: python -m hearthphoenix.fleet --root DIR CMD ..."""
-    import argparse
-    import json as _json
-    import sys as _sys
+    """CLI: python -m hearthphoenix.fleet --root DIR CMD ...
 
-    parser = argparse.ArgumentParser(prog="hearthphoenix.fleet",
-                                     description=__doc__)
-    parser.add_argument("--root", type=Path, required=True,
-                        help="fleet root directory (one run-dir per service)")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    p_launch = sub.add_parser("launch", help="start a bootstrap for a service")
-    p_launch.add_argument("name")
-    p_launch.add_argument("cmd", nargs="+", help="daemon command")
-    p_launch.add_argument("--graceful-timeout", type=float, default=30.0)
-
-    p_status = sub.add_parser("status", help="status of one or all services")
-    p_status.add_argument("name", nargs="?")
-
-    p_restart = sub.add_parser("restart", help="cycle a service's daemon")
-    p_restart.add_argument("name")
-
-    p_stop = sub.add_parser("stop", help="stop a service")
-    p_stop.add_argument("name")
-
-    sub.add_parser("stop-all", help="stop every service")
-    sub.add_parser("list", help="list known services")
-
-    args = parser.parse_args(argv)
-    fleet = FleetManager(args.root)
-
-    if args.command == "launch":
-        handle = fleet.launch(args.name, args.cmd,
-                              graceful_timeout=args.graceful_timeout)
-        pid = handle.wait_for_daemon(timeout=15)
-        print(_json.dumps({"service": args.name, "daemon_pid": pid}))
-    elif args.command == "status":
-        out = fleet.status(args.name) if args.name else fleet.status_all()
-        print(_json.dumps(out, indent=2))
-    elif args.command == "restart":
-        print(_json.dumps({"service": args.name,
-                           "daemon_pid": fleet.restart(args.name)}))
-    elif args.command == "stop":
-        fleet.stop(args.name)
-        print(_json.dumps({"service": args.name, "stopped": True}))
-    elif args.command == "stop-all":
-        fleet.stop_all()
-        print(_json.dumps({"stopped": fleet.services()}))
-    elif args.command == "list":
-        print(_json.dumps(fleet.services()))
-    return 0
+    The same surface as ``hearthphoenix fleet``; the subcommands live in
+    :func:`hearthphoenix.cli.fleet_main`.
+    """
+    from .cli import fleet_main
+    return fleet_main(argv)
 
 
 if __name__ == "__main__":
