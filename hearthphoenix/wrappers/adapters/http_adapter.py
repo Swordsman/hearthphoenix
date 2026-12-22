@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -25,6 +25,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/health":
+            if not self.adapter.backend_url:
+                self._json_response(200, {"status": "healthy", "message": "frontend running"})
+                return
             result = self.adapter._backend_health_check(timeout=5.0)
             self._json_response(
                 200 if result.status == HealthStatus.HEALTHY else 503,
@@ -93,7 +96,7 @@ class HttpAdapter(InterfaceAdapter):
         self.host = host
         self.backend_url = backend_url
         self._direction = direction
-        self._server: HTTPServer | None = None
+        self._server: ThreadingHTTPServer | None = None
         self._server_thread: threading.Thread | None = None
         self._running = False
         self._request_handler: Callable[[Message], Message] | None = None
@@ -122,8 +125,9 @@ class HttpAdapter(InterfaceAdapter):
         if self._server is not None:
             try:
                 self._server.shutdown()
+                self._server.server_close()
             except Exception:
-                pass
+                logger.debug("error shutting down HTTP server", exc_info=True)
             self._server = None
         if self._server_thread is not None:
             self._server_thread.join(timeout=2.0)
@@ -193,8 +197,9 @@ class HttpAdapter(InterfaceAdapter):
         self._request_handler = handler
 
     def _start_frontend(self) -> None:
-        _RequestHandler.adapter = self  # type: ignore[attr-defined]
-        self._server = HTTPServer((self.host, self.port), _RequestHandler)
+        handler_cls = type(f"_Handler_{id(self)}", (_RequestHandler,), {"adapter": self})
+        self._server = ThreadingHTTPServer((self.host, self.port), handler_cls)
+        self._server.daemon_threads = True
         self._server.timeout = 0.5
         if self.port == 0:
             self.port = self._server.server_address[1]

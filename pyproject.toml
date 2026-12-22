@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hearthphoenix"
-version = "0.2.0"
+version = "0.3.0"
 description = "Supervisor/worker harness with pluggable transports and hotswap capability"
 readme = "README.md"
 license = {text = "MIT"}
@@ -25,6 +25,9 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: System :: Systems Administration",
 ]
+
+[project.scripts]
+hearthphoenix = "hearthphoenix.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "pytest-asyncio>=0.21", "pytest-timeout>=2.1", "build>=1.0"]
