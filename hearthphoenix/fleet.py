@@ -33,8 +33,12 @@ from . import lockfile
 from .bootstrap_handle import BootstrapError, BootstrapHandle
 from .bootstrap import read_state
 from .bootstrap_lifecycle import OWNER_LOCK_NAME
-from .fleet_health import (META_FILE, FleetHealthLoop, Observation,
-                           read_health, read_json_file)
+from .fleet_health import (EVENTS_FILE, HISTORY_FILE, META_FILE,
+                           RECOVERY_FILE, FleetHealthLoop, Observation,
+                           push_history, read_health, read_history,
+                           read_json_file, record_fingerprint,
+                           resurrection_record, write_history,
+                           write_json_atomic)
 from .health import HealthResult, HealthStatus
 from .procid import same_process
 
@@ -47,14 +51,19 @@ LAUNCH_GRACE = 30.0
 
 def classify_status(state_status: str | None, bootstrap_alive: bool,
                     daemon_alive: bool, health: dict | None) -> str:
-    """Fleet status model (spec 6, amended by spec_v1.0.0 5.2.2).
+    """Fleet status model (spec 6, amended by spec_v1.0.0 5.2.2, 5.2.17).
 
+    quarantined: health.json says quarantined (the recovery ladder stopped
+    respawning and reprobes on schedule); overrides everything else.
     stopped: no live bootstrap, or state 'stopped' / unreadable state.
-    degraded: health.json says degraded (overrides running).
+    degraded: health.json says degraded, i.e. the recovery ladder is above
+    its restart rung (overrides running).
     error: bootstrap alive and state 'held-dead' or 'backoff'.
     running: bootstrap alive and daemon alive. Anything else (for example
     a mid-update window with no live daemon) is stopped, never error.
     """
+    if health is not None and health.get("status") == "quarantined":
+        return "quarantined"
     if not bootstrap_alive or state_status in (None, "stopped"):
         return "stopped"
     if health is not None and health.get("status") == "degraded":
@@ -68,12 +77,27 @@ def classify_status(state_status: str | None, bootstrap_alive: bool,
 
 def _write_json_atomic(path: Path, data: dict) -> None:
     """Write *data* as JSON via temp file + os.rename in the same dir."""
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=2, sort_keys=True)
-        f.flush()
-        os.fsync(f.fileno())
-    os.rename(tmp, path)
+    write_json_atomic(path, data)
+
+
+#: Files a relaunch over a dead bootstrap's dir carries into the new dir,
+#: so checkpoints, ladder state and the event record survive (spec 5.2.17).
+CARRIED_FILES = (HISTORY_FILE, RECOVERY_FILE, EVENTS_FILE)
+
+
+def _read_carried(run_dir: Path) -> tuple[dict | None, dict[str, bytes]]:
+    """The old meta.json and the bytes of each CARRIED_FILES entry present
+    in *run_dir* (empty when the dir does not exist). Never raises."""
+    if not run_dir.is_dir():
+        return None, {}
+    meta = read_json_file(run_dir / META_FILE)
+    carried: dict[str, bytes] = {}
+    for fname in CARRIED_FILES:
+        try:
+            carried[fname] = (run_dir / fname).read_bytes()
+        except OSError:
+            pass
+    return meta, carried
 
 
 class FleetManager:
@@ -90,7 +114,8 @@ class FleetManager:
                graceful_timeout: float = 30.0, group: str | None = None,
                priority: int = 0, respawn: str = "auto",
                health: dict | None = None, env: dict | None = None,
-               cwd: str | Path | None = None) -> BootstrapHandle:
+               cwd: str | Path | None = None,
+               recovery: dict | None = None) -> BootstrapHandle:
         """Start a bootstrap for service *name* running *daemon_cmd*.
 
         Launch mutex: the service dir is created with an atomic
@@ -110,7 +135,17 @@ class FleetManager:
 
         Writes ``meta.json`` atomically: group, priority, health, plus the
         resurrection record daemon_cmd, graceful_timeout, respawn, env and
-        cwd (absolute path or null).
+        cwd (absolute path or null). *recovery*, when given, is stored as
+        ``meta.json`` ``recovery``: this service's recovery-ladder settings,
+        which override fleet.json ``recovery`` key by key (spec 5.2.17).
+
+        Checkpoints (spec 5.2.17): when the dir of a dead bootstrap holds a
+        meta.json whose resurrection record (daemon_cmd, env, cwd,
+        config_hash, respawn) differs from the new one, that old record is
+        pushed onto ``meta.history.json`` (newest first, at most 5) and the
+        change time is stored as ``meta.json`` ``changed_at``; an unchanged
+        record keeps its ``changed_at``. meta.history.json, recovery.json
+        and events.jsonl are carried into the new dir.
         """
         if respawn not in ("auto", "hold"):
             raise ValueError(f"respawn must be 'auto' or 'hold': {respawn!r}")
@@ -119,6 +154,7 @@ class FleetManager:
         if not name or "/" in name or name in (".", ".."):
             raise ValueError(f"invalid service name: {name!r}")
         run_dir = self.root / name
+        old_meta, carried = _read_carried(run_dir)
         self._acquire(name, run_dir)
         os.chmod(run_dir, 0o700)
         abs_cwd = None if cwd is None else str(Path(cwd).absolute())
@@ -129,7 +165,10 @@ class FleetManager:
             "graceful_timeout": float(graceful_timeout),
             "respawn": respawn, "env": delta, "cwd": abs_cwd,
         }
+        if recovery is not None:
+            meta["recovery"] = recovery
         try:
+            self._carry_over(run_dir, meta, old_meta, carried)
             _write_json_atomic(run_dir / "meta.json", meta)
             launch_env = None if delta is None else {**os.environ, **delta}
             handle = BootstrapHandle.launch(
@@ -141,6 +180,24 @@ class FleetManager:
         self._handles[name] = handle
         return handle
 
+    @staticmethod
+    def _carry_over(run_dir: Path, meta: dict, old_meta: dict | None,
+                    carried: dict[str, bytes]) -> None:
+        """Restore carried files into the new *run_dir* and checkpoint the old
+        resurrection record when it differs from *meta* (sets changed_at)."""
+        for fname, data in carried.items():
+            (run_dir / fname).write_bytes(data)
+        old_cmd = (old_meta or {}).get("daemon_cmd")
+        if not isinstance(old_cmd, list) or not old_cmd:
+            return
+        if record_fingerprint(old_meta) != record_fingerprint(meta):
+            history = push_history(read_history(run_dir),
+                                   resurrection_record(old_meta))
+            write_history(run_dir, history)
+            meta["changed_at"] = time.time()
+        elif "changed_at" in old_meta:
+            meta["changed_at"] = old_meta["changed_at"]
+
     def _acquire(self, name: str, run_dir: Path) -> None:
         """Atomic-mkdir launch mutex; reconciles a dead bootstrap's dir."""
         for _ in range(5):
@@ -149,8 +206,12 @@ class FleetManager:
                 return
             except FileExistsError:
                 pass
-            handle = self._handles.get(name) or BootstrapHandle.attach(run_dir)
-            if handle.bootstrap_alive():
+            cached = self._handles.get(name)
+            handle = BootstrapHandle.attach(run_dir)
+            # A cached handle's process may have been replaced by a
+            # bootstrap the health loop relaunched: check both.
+            if handle.bootstrap_alive() or (cached is not None
+                                            and cached.bootstrap_alive()):
                 raise BootstrapError(
                     f"launch mutex: service dir exists with a live bootstrap "
                     f"({name!r})")
@@ -300,7 +361,9 @@ class FleetManager:
         """Latest health result of every known service, keyed by name.
 
         Each value is that service's ``health.json`` as written by the
-        health loop (status, consecutive_failures, last_check, generation),
+        health loop (status: healthy, unhealthy, degraded or quarantined;
+        consecutive_failures, last_check, generation; recovery, the ladder
+        state, for auto-mode services),
         or None when the service is not watched (no health.json) or the
         file is missing, corrupt or invalid. Health is never fabricated:
         an unwatched service is None, not healthy. Never raises.
@@ -397,7 +460,8 @@ class FleetManager:
         Keys: name, bootstrap_alive, daemon_alive (procid-checked),
         daemon_pid, restarts, reaped_children, generation, respawn, group,
         priority, health (health.json contents or None) and status, the
-        computed fleet status: running, error, degraded or stopped.
+        computed fleet status: running, error, degraded, quarantined or
+        stopped.
         Missing or corrupt state/meta/health files read as absent with a
         logged warning; this never raises for a known service.
         """
@@ -458,9 +522,15 @@ class FleetManager:
         return self._status_view("error")
 
     def status_degraded(self) -> Dict[str, dict]:
-        """Services the health loop marked degraded. Same payload shape as
-        status_all()."""
+        """Services whose recovery ladder is above its restart rung (marked
+        degraded by the health loop). Same payload shape as status_all()."""
         return self._status_view("degraded")
+
+    def status_quarantined(self) -> Dict[str, dict]:
+        """Services the recovery ladder quarantined: respawning is stopped and
+        the health loop reprobes on schedule; a relaunch or restart re-arms
+        them. Same payload shape as status_all()."""
+        return self._status_view("quarantined")
 
     @staticmethod
     def _bootstrap_alive(handle: BootstrapHandle, st: dict) -> bool:
