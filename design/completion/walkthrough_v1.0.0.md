@@ -104,22 +104,69 @@ It always waits until the daemon is observed (default 10 s) and raises otherwise
 
 ### 5.2 The amendments
 
-- **Stop, exit and one state schema (F0).** Two operations, kept apart. FIFO `stop` takes the daemon down and leaves the bootstrap running (status stopped); FIFO `exit`, or SIGTERM to the bootstrap, takes the daemon down and ends the bootstrap. On the handle, `stop` waits until the state file says stopped, and a new `shutdown` waits until the bootstrap process is gone; both raise `BootstrapError` on timeout, whether the handle launched or attached, never a `subprocess` exception. The fleet's `stop` ends the bootstrap unless told to keep it; `stop_all` and the ordered `shutdown` always end it; `restart` on a dead bootstrap resurrects it. The proxy's stop keeps the bootstrap. The state file gets one consolidated schema (described above). Why: the old code made `stop` end the bootstrap while the command table assumed it survived, and half the system depended on one reading and half on the other.
-- **Backoff on auto respawn (F1).** Only a death nobody asked for counts: one reaped while running, with no commanded restart, stop, exit or guarded self-restart in progress. Commanded cycles respawn at once and leave the counter alone. For a death that counts, the bootstrap first group-kills the dead daemon's group, then waits `min(0.5 x 2^k, 30)` seconds, where k is the number of consecutive quick deaths including this one (quick means alive under 10 s by the monotonic clock). A death that is not quick sets k to 0, so its wait is half a second; the first quick death waits one second, then two, four, and so on up to thirty. The wait is the `select` timeout, never `sleep`, so commands and signals keep working. State shows `backoff` and the epoch time of the respawn. `restart` and `spawn` during backoff spawn now; `stop` cancels and records stopped; `exit` cancels and exits. A failed exec (exit 127) is just another quick death. Fleet status shows backoff as error. Analogy: a doorbell that rings again after a longer pause each time nobody answers. Why: today's tight loop burns CPU and floods the log.
-- **`spawn` semantics (F2).** `spawn` stops forking an extra child next to the daemon. It follows the command table. When it actually starts a daemon and carries an argv, that argv replaces the stored one and is used for every later respawn; a `spawn` that does nothing (daemon already running, or the wrong generation) changes nothing, argv included. The handle's `spawn` returns the new daemon's pid when it waited and a daemon started. Resurrection after bootstrap death still uses `meta.json`, so a custom argv does not survive bootstrap death.
-- **Working directory (F3).** Launch takes a `cwd` (default: the caller's); the daemon inherits it, and the fleet records it in `meta.json` for resurrection.
-- **Task hygiene (F4).** No two tasks in one wave edit the same file; the self-restart test waits for the respawn task.
-- **Environment facts in work orders (F5).** Who makes the virtualenv and where `pisces` comes from are written down, because the old work orders described a `.venv` that does not exist.
-- **Malformed FIFO input (F6).** Anything that is not valid UTF-8, JSON, an object, or under 4096 bytes is logged and dropped; it can never crash the bootstrap.
-- **Timeout errors (F7).** Folded into F0: stop and shutdown timeouts raise `BootstrapError`.
-- **MCP schema details (F8).** Defaults that can be JSON-encoded appear in the tool schema; unannotated parameters get an empty schema rather than an error, because `hearthphoenix mcp` must be able to serve arbitrary objects.
-- **No pipe transport under a bootstrap (F9).** The bootstrap sends daemon output to its log, so there is no pipe to talk over; the lifecycle refuses up front with a clear error.
-- **Superseded is not a crash (F10).** The proxy's `superseded` flag, and the supervisor's reaction to it, described under generation pinning above.
-- **Ordered shutdown and policy owners (F11).** Live-owned hold-mode services stop last, described under fleet manager additions above; the docs also tell operators to give a supervisor service a lower priority number than its worker.
-- **Adoption by config hash (F12).** The transport-config fingerprint, described under environment fixity above; the launch call and the bootstrap's command line both gain a way to pass it.
-- **Owner-lock token (F13).** The per-object token, described under owner lock above; the health loop's `watch.lock` uses the same helper with its own token.
-- **Health loop and backoff (F14).** The loop stands back during backoff and stops a crash-looping service, described under health loop above.
-- **Interrupted updates (F15).** An update writes an intent marker before it stops the old worker and removes it once commit or rollback is decided, on every exit path. A supervisor that starts and finds the marker resets the lifecycle (under a bootstrap: stops the daemon, so the next spawn cannot attach to unvalidated code), restores the safe snapshot, removes the marker and warns, then starts normally. Replacing a directory worker becomes atomic: copy into a temporary sibling, rename the old one aside, rename the new one in, delete the old one. Like a pilot's checklist left open on the seat: whoever sits down next sees the job was not finished and starts from the last known good state.
+#### 5.2.1 Stop, exit and one state schema (F0)
+
+Two operations, kept apart. FIFO `stop` takes the daemon down and leaves the bootstrap running (status stopped); FIFO `exit`, or SIGTERM to the bootstrap, takes the daemon down and ends the bootstrap. On the handle, `stop` waits until the state file says stopped, and a new `shutdown` waits until the bootstrap process is gone; both raise `BootstrapError` on timeout, whether the handle launched or attached, never a `subprocess` exception. The fleet's `stop` ends the bootstrap unless told to keep it; `stop_all` and the ordered `shutdown` always end it; `restart` on a dead bootstrap resurrects it. The proxy's stop keeps the bootstrap. The state file gets one consolidated schema (described above). Why: the old code made `stop` end the bootstrap while the command table assumed it survived, and half the system depended on one reading and half on the other.
+
+#### 5.2.2 Backoff on auto respawn (F1)
+
+Only a death nobody asked for counts: one reaped while running, with no commanded restart, stop, exit or guarded self-restart in progress. Commanded cycles respawn at once and leave the counter alone. For a death that counts, the bootstrap first group-kills the dead daemon's group, then waits `min(0.5 x 2^k, 30)` seconds, where k is the number of consecutive quick deaths including this one (quick means alive under 10 s by the monotonic clock). A death that is not quick sets k to 0, so its wait is half a second; the first quick death waits one second, then two, four, and so on up to thirty. The wait is the `select` timeout, never `sleep`, so commands and signals keep working. State shows `backoff` and the epoch time of the respawn. `restart` and `spawn` during backoff spawn now; `stop` cancels and records stopped; `exit` cancels and exits. A failed exec (exit 127) is just another quick death. Fleet status shows backoff as error. Analogy: a doorbell that rings again after a longer pause each time nobody answers. Why: today's tight loop burns CPU and floods the log.
+
+#### 5.2.3 `spawn` semantics (F2)
+
+`spawn` stops forking an extra child next to the daemon. It follows the command table. When it actually starts a daemon and carries an argv, that argv replaces the stored one and is used for every later respawn; a `spawn` that does nothing (daemon already running, or the wrong generation) changes nothing, argv included. The handle's `spawn` returns the new daemon's pid when it waited and a daemon started. Resurrection after bootstrap death still uses `meta.json`, so a custom argv does not survive bootstrap death.
+
+#### 5.2.4 Working directory (F3)
+
+Launch takes a `cwd` (default: the caller's); the daemon inherits it, and the fleet records it in `meta.json` for resurrection.
+
+#### 5.2.5 Task hygiene (F4)
+
+No two tasks in one wave edit the same file; the self-restart test waits for the respawn task.
+
+#### 5.2.6 Environment facts in work orders (F5)
+
+Who makes the virtualenv and where `pisces` comes from are written down, because the old work orders described a `.venv` that does not exist.
+
+#### 5.2.7 Malformed FIFO input (F6)
+
+Anything that is not valid UTF-8, JSON, an object, or under 4096 bytes is logged and dropped; it can never crash the bootstrap.
+
+#### 5.2.8 Timeout errors (F7)
+
+Folded into F0: stop and shutdown timeouts raise `BootstrapError`.
+
+#### 5.2.9 MCP schema details (F8)
+
+Defaults that can be JSON-encoded appear in the tool schema; unannotated parameters get an empty schema rather than an error, because `hearthphoenix mcp` must be able to serve arbitrary objects.
+
+#### 5.2.10 No pipe transport under a bootstrap (F9)
+
+The bootstrap sends daemon output to its log, so there is no pipe to talk over; the lifecycle refuses up front with a clear error.
+
+#### 5.2.11 Superseded is not a crash (F10)
+
+The proxy's `superseded` flag, and the supervisor's reaction to it, described under generation pinning above.
+
+#### 5.2.12 Ordered shutdown and policy owners (F11)
+
+Live-owned hold-mode services stop last, described under fleet manager additions above; the docs also tell operators to give a supervisor service a lower priority number than its worker.
+
+#### 5.2.13 Adoption by config hash (F12)
+
+The transport-config fingerprint, described under environment fixity above; the launch call and the bootstrap's command line both gain a way to pass it.
+
+#### 5.2.14 Owner-lock token (F13)
+
+The per-object token, described under owner lock above; the health loop's `watch.lock` uses the same helper with its own token.
+
+#### 5.2.15 Health loop and backoff (F14)
+
+The loop stands back during backoff and stops a crash-looping service, described under health loop above.
+
+#### 5.2.16 Interrupted updates (F15)
+
+An update writes an intent marker before it stops the old worker and removes it once commit or rollback is decided, on every exit path. A supervisor that starts and finds the marker resets the lifecycle (under a bootstrap: stops the daemon, so the next spawn cannot attach to unvalidated code), restores the safe snapshot, removes the marker and warns, then starts normally. Replacing a directory worker becomes atomic: copy into a temporary sibling, rename the old one aside, rename the new one in, delete the old one. Like a pilot's checklist left open on the seat: whoever sits down next sees the job was not finished and starts from the last known good state.
 
 ## 6. Workstream W: worker side
 
@@ -148,37 +195,106 @@ Every shutdown takes one path. The signal handler sets `stopping`, runs your shu
 
 ## 7. Workstream S: supervisor and lifecycle
 
-- **Operation lock.** `start`, `update`, `stop` and `reconfigure` each hold one re-entrant lock for their whole run, so two threads calling `update` at once queue up rather than interleave. The existing state lock still guards fields; always take the operation lock first to avoid deadlock. The monitor never takes it. The state lock is held only to read or write fields, never across a lifecycle call or a transport hook, because under a bootstrap a `spawn` can block for seconds.
-- **Every update result has a health result.** Four outcomes: commit, rollback, rollback failed but cold restart worked, rollback failed. The health field is always a real result (in the last two, the failed rollback check), and the state field is the supervisor's actual state.
-- **`update` needs a worker path.** Without one there is nothing to swap, and today it would quietly restart the same command and report a misleading result; now it raises before touching anything.
-- **`start(wait_healthy=True)`.** Optionally wait for the first worker to be healthy; if not, stop it, reset to `cold`, and raise with the health message. Default unchanged.
-- **Pipes for pipe transports.** When the transport name is a pipe name, spawn with stdin and stdout as pipes. Previously the pipe transport had nothing to talk to.
-- **Idempotent kill.** Killing an already-dead worker returns True instead of tripping a contract check.
-- **State names follow the code**: cold, running, updated, rolling_back, degraded, unrecoverable. The docs change.
-- **No orphan after stop.** `stop` joins the monitor and then checks again for a worker the monitor started during the join, killing it.
-- **Own process group for direct workers.** A directly supervised worker starts in a new session, and a kill signals its whole group: SIGTERM, wait, SIGKILL, treating "no such process" as already gone. Helpers a worker forks die with it on every hotswap, just as under a bootstrap. Executor decision, flagged.
-- **Log handle hygiene.** When logging to a file, `spawn` closes its own copy of the log handle right after starting the worker, so a long-lived supervisor does not run out of file descriptors over many hotswaps.
-- **Tolerant health parsing.** The file, socket and pipe transports accept both `ok` and `healthy`. The REST transport treats an HTTP error reply (like 503) as an answer, not a lost connection: it reads the JSON body, maps its status (unknown values count as unhealthy), keeps the message, and stays marked connected, because the worker did answer.
+Besides the numbered rules, this stream carries its side of two amendments (F15 and F10):
+
 - **Interrupted-update marker, supervisor side.** `update` writes and removes the intent marker, and `start` checks for it and restores the safe version, as described in the amendments; the lifecycle plug gains a `reset` step for that (it does nothing for direct workers).
 - **Superseded incarnations, supervisor side.** The monitor loop's reaction to the proxy's `superseded` flag (log, no crash, no rollback, `spawn` to attach) is made in this stream, against the proxy's promised attribute.
 
+### 7.1 Operation lock
+
+`start`, `update`, `stop` and `reconfigure` each hold one re-entrant lock for their whole run, so two threads calling `update` at once queue up rather than interleave. The existing state lock still guards fields; always take the operation lock first to avoid deadlock. The monitor never takes it. The state lock is held only to read or write fields, never across a lifecycle call or a transport hook, because under a bootstrap a `spawn` can block for seconds.
+
+### 7.2 Every update result has a health result
+
+Four outcomes: commit, rollback, rollback failed but cold restart worked, rollback failed. The health field is always a real result (in the last two, the failed rollback check), and the state field is the supervisor's actual state.
+
+### 7.3 `update` needs a worker path
+
+Without one there is nothing to swap, and today it would quietly restart the same command and report a misleading result; now it raises before touching anything.
+
+### 7.4 `start(wait_healthy=True)`
+
+Optionally wait for the first worker to be healthy; if not, stop it, reset to `cold`, and raise with the health message. Default unchanged.
+
+### 7.5 Pipes for pipe transports
+
+When the transport name is a pipe name, spawn with stdin and stdout as pipes. Previously the pipe transport had nothing to talk to.
+
+### 7.6 Idempotent kill
+
+Killing an already-dead worker returns True instead of tripping a contract check.
+
+### 7.7 State names follow the code
+
+cold, running, updated, rolling_back, degraded, unrecoverable. The docs change.
+
+### 7.8 No orphan after stop
+
+`stop` joins the monitor and then checks again for a worker the monitor started during the join, killing it.
+
+### 7.9 Own process group for direct workers
+
+A directly supervised worker starts in a new session, and a kill signals its whole group: SIGTERM, wait, SIGKILL, treating "no such process" as already gone. Helpers a worker forks die with it on every hotswap, just as under a bootstrap. Executor decision, flagged.
+
+### 7.10 Log handle hygiene
+
+When logging to a file, `spawn` closes its own copy of the log handle right after starting the worker, so a long-lived supervisor does not run out of file descriptors over many hotswaps.
+
+### 7.11 Tolerant health parsing
+
+The file, socket and pipe transports accept both `ok` and `healthy`. The REST transport treats an HTTP error reply (like 503) as an answer, not a lost connection: it reads the JSON body, maps its status (unknown values count as unhealthy), keeps the message, and stays marked connected, because the worker did answer.
+
 ## 8. Workstream D: daemon wrapper and adapters
 
-- **Default lifecycle.** A wrapper now starts the daemon it wraps unless told it is attaching to an external one (`manage_daemon=False`). Before, without an explicit lifecycle, it started nothing.
-- **Backend health drives state.** A monitor checks backend health every 5 s; three failures in a row make it `degraded`, the first success makes it `running`. Daemon death handling still wins, and `unrecoverable` is never left automatically. Status gains the failure count. This was decided by the executor with the owner away and is flagged for review.
-- **HTTP adapter server.** A threading server, and a handler class created per adapter instance. Before, two HTTP frontends in one process shared a class attribute and answered for each other, like two shops sharing one phone line.
-- **Frontend health.** A frontend without a backend URL reports its own liveness, not someone else's.
-- **Direction coercion.** Adapters accept the enum or its string (`"frontend"`, ...); anything else is an error.
-- **CLI adapter is backend only.** The placeholder frontend path is removed; asking for it is an error. Executor decision, flagged.
-- **Pipe adapter.** Defaults to backend (executor decision, flagged). As a frontend it reads JSON-line requests from an input stream on a thread and writes replies. The wrapper hands the daemon process to the pipe backend after spawning and after each restart, so it has pipes to talk through.
-- **Admission limit.** Each frontend gets an in-flight counter sized by the queue size given when the frontend is registered (default 100). A request beyond capacity is turned away at once with a `queue_overflow` error and counted. Think of a club with a capacity sign: when it is full, the bouncer says no at the door; nobody already inside gets thrown out, because a request already being served cannot be evicted. That is why the docs say "rejects at capacity", not "evicts the oldest".
+### 8.1 Default lifecycle
+
+A wrapper now starts the daemon it wraps unless told it is attaching to an external one (`manage_daemon=False`). Before, without an explicit lifecycle, it started nothing.
+
+### 8.2 Backend health drives state
+
+A monitor checks backend health every 5 s; three failures in a row make it `degraded`, the first success makes it `running`. Daemon death handling still wins, and `unrecoverable` is never left automatically. Status gains the failure count. This was decided by the executor with the owner away and is flagged for review.
+
+### 8.3 HTTP adapter server
+
+A threading server, and a handler class created per adapter instance. Before, two HTTP frontends in one process shared a class attribute and answered for each other, like two shops sharing one phone line.
+
+### 8.4 Frontend health
+
+A frontend without a backend URL reports its own liveness, not someone else's.
+
+### 8.5 Direction coercion
+
+Adapters accept the enum or its string (`"frontend"`, ...); anything else is an error.
+
+### 8.6 CLI adapter is backend only
+
+The placeholder frontend path is removed; asking for it is an error. Executor decision, flagged.
+
+### 8.7 Pipe adapter
+
+Defaults to backend (executor decision, flagged). As a frontend it reads JSON-line requests from an input stream on a thread and writes replies. The wrapper hands the daemon process to the pipe backend after spawning and after each restart, so it has pipes to talk through.
+
+### 8.8 Admission limit
+
+Each frontend gets an in-flight counter sized by the queue size given when the frontend is registered (default 100). A request beyond capacity is turned away at once with a `queue_overflow` error and counted. Think of a club with a capacity sign: when it is full, the bouncer says no at the door; nobody already inside gets thrown out, because a request already being served cannot be evicted. That is why the docs say "rejects at capacity", not "evicts the oldest".
 
 ## 9. Workstream C: contracts and capabilities
 
-- **Several methods per operation.** A worker class may mark more than one method for the same operation; all are kept, in definition order, base class first, with an override replacing its parent in place. The operation counts as verified only if all pass.
-- **Scanner coverage.** The capability scanner sees `async def` methods too, and recognizes `serialize`/`deserialize` as state serialization.
-- **Undeclared stays UNKNOWN.** "Unknown" honestly means "not checked"; an operation the worker never declared and the verifier never tested is exactly that. The docs that said "not supported" change. Executor decision, flagged.
-- **Docs follow code** for several smaller items (missing health or hotswap gives UNKNOWN, the downgrade engine's real method and failure names, crash loop at greater-or-equal to threshold, predicates are callables, the real report fields).
+### 9.1 Several methods per operation
+
+A worker class may mark more than one method for the same operation; all are kept, in definition order, base class first, with an override replacing its parent in place. The operation counts as verified only if all pass.
+
+### 9.2 Scanner coverage
+
+The capability scanner sees `async def` methods too, and recognizes `serialize`/`deserialize` as state serialization.
+
+### 9.3 Undeclared stays UNKNOWN
+
+"Unknown" honestly means "not checked"; an operation the worker never declared and the verifier never tested is exactly that. The docs that said "not supported" change. Executor decision, flagged.
+
+### 9.4 Docs follow code
+
+for several smaller items (missing health or hotswap gives UNKNOWN, the downgrade engine's real method and failure names, crash loop at greater-or-equal to threshold, predicates are callables, the real report fields).
 
 ## 10. Workstream X: examples, end-to-end proof, docs
 
