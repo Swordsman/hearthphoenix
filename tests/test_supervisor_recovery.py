@@ -276,13 +276,17 @@ def test_superseded_not_crash(tmp_path, caplog):
 
 
 def test_plain_exit_still_crash(tmp_path):
+    """A plain exit is a failure: the ladder's restart rung respawns the current code (F16)."""
     worker = tmp_path / "w.py"
     worker.write_text("v\n")
     sup, snaps, lc = make_sup(tmp_path, worker)
     sup.start()
     try:
         lc.spawned[0].die(1)
-        assert _wait(lambda: lc.rollback_calls == 1)
+        assert _wait(lambda: len(lc.spawned) == 2)
+        assert lc.rollback_calls == 0
         assert sup._crash_detector.crash_count >= 1
+        assert sup.status()["recovery"]["rung"] == "restart"
+        assert sup.status()["recovery"]["engaged"] is True
     finally:
         sup.stop()

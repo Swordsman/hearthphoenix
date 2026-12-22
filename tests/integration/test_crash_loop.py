@@ -1,4 +1,9 @@
-"""Integration tests for crash-loop detection and escalation."""
+"""Integration tests for crash-loop escalation up the recovery ladder (F16).
+
+The terminal ``unrecoverable`` state is gone: a worker that keeps crashing
+climbs the ladder to ``quarantined`` (no worker, scheduled reprobe), and a
+committed update re-arms it.
+"""
 
 from __future__ import annotations
 
@@ -8,75 +13,69 @@ import textwrap
 import time
 from pathlib import Path
 
-import pytest
-
 from hearthphoenix.lifecycle import WorkerLifecycle
 from hearthphoenix.snapshot import SnapshotManager
 from hearthphoenix.supervisor import Supervisor
 from hearthphoenix.transports import FileTransport
 
+RECOVERY = {"restart_tries": 1, "stable_after": 2.0, "reprobe_interval": 60.0}
 
-def test_crash_loop_escalation(tmp_path: Path) -> None:
-    """Worker that crashes repeatedly should trigger crash loop detection."""
-    worker_path = tmp_path / "worker.py"
-    worker_path.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
-    snap_dir = tmp_path / "snapshots"
-    heartbeat = tmp_path / "hb.json"
 
-    sup = Supervisor(
+def _wait(cond, timeout: float = 20.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _make(tmp_path: Path, worker_path: Path, heartbeat: Path) -> Supervisor:
+    return Supervisor(
         transport=FileTransport(heartbeat_path=str(heartbeat)),
-        snapshot_manager=SnapshotManager(snap_dir),
+        snapshot_manager=SnapshotManager(tmp_path / "snapshots"),
         lifecycle=WorkerLifecycle(),
         worker_cmd=[sys.executable, str(worker_path)],
         worker_path=worker_path,
-        crash_threshold=1,
-        crash_window=30.0,
         cooldown_seconds=0.1,
+        recovery=dict(RECOVERY),
     )
-    # Fast escalation: give up after 3 restarts
-    sup._crash_detector.max_restarts = 3
-    sup._crash_detector.restart_window_seconds = 30.0
 
+
+def test_crash_loop_escalation(tmp_path: Path) -> None:
+    """A worker that crashes repeatedly climbs the ladder to quarantine."""
+    worker_path = tmp_path / "worker.py"
+    worker_path.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+    sup = _make(tmp_path, worker_path, tmp_path / "hb.json")
     sup.start()
-    # Monitor loop wakes every 1s; 3 crash cycles + cooldowns + margin
-    time.sleep(4.5)
-
-    assert sup.state == "unrecoverable"
+    assert _wait(lambda: sup.state == "quarantined")
     status = sup.status()
     assert status["started"] is True
+    assert status["worker_status"] == "not_running"
     assert status["crash_count"] >= 0
+    events = [json.loads(line)["event"] for line in
+              (tmp_path / "snapshots" / "events.jsonl").read_text().splitlines()]
+    assert "escalate" in events and "quarantine" in events
     sup.stop()
 
 
 def test_crash_loop_recovery(tmp_path: Path) -> None:
-    """After crash loop, manual start() should work with a working worker."""
+    """After quarantine a restarted Supervisor stays quarantined; a committed update re-arms it."""
     worker_path = tmp_path / "worker.py"
     worker_path.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
-    snap_dir = tmp_path / "snapshots"
     heartbeat = tmp_path / "hb.json"
-
-    sup = Supervisor(
-        transport=FileTransport(heartbeat_path=str(heartbeat)),
-        snapshot_manager=SnapshotManager(snap_dir),
-        lifecycle=WorkerLifecycle(),
-        worker_cmd=[sys.executable, str(worker_path)],
-        worker_path=worker_path,
-        crash_threshold=1,
-        crash_window=30.0,
-        cooldown_seconds=0.1,
-    )
-    sup._crash_detector.max_restarts = 2
-    sup._crash_detector.restart_window_seconds = 30.0
-
+    sup = _make(tmp_path, worker_path, heartbeat)
     sup.start()
-    time.sleep(3.5)
-    assert sup.state == "unrecoverable"
+    assert _wait(lambda: sup.state == "quarantined")
 
-    # Stop supervisor so we can start fresh
     sup.stop()
     assert sup.state == "cold"
 
-    # Replace worker with a working version
+    sup2 = _make(tmp_path, worker_path, heartbeat)
+    sup2.start()
+    assert sup2.state == "quarantined"  # resumed on the same rung, no worker
+    assert sup2.status()["worker_status"] == "not_running"
+
     script = textwrap.dedent(f"""\
         import json
         import os
@@ -91,11 +90,17 @@ def test_crash_loop_recovery(tmp_path: Path) -> None:
                 pass
             time.sleep(0.05)
     """)
-    worker_path.write_text(script, encoding="utf-8")
+    fixed = tmp_path / "worker_fixed.py"
+    fixed.write_text(script, encoding="utf-8")
 
-    sup.start()
-    time.sleep(0.5)
-    assert sup.state == "running"
-    status = sup.status()
+    result = sup2.update(fixed)
+    assert result["action"] == "commit"
+    assert sup2.state == "running"
+    status = sup2.status()
     assert status["worker_status"] == "running"
-    sup.stop()
+    assert status["recovery"]["rung"] == "restart"
+    assert status["recovery"]["engaged"] is False
+    events = [json.loads(line)["event"] for line in
+              (tmp_path / "snapshots" / "events.jsonl").read_text().splitlines()]
+    assert events[-1] == "rearm"
+    sup2.stop()
