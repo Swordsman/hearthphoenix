@@ -412,7 +412,17 @@ class BootstrapLifecycle(WorkerLifecycle):
             return False
 
     def reset(self) -> None:
-        """CAS-stop the daemon if the bootstrap is alive (F15)."""
+        """CAS-stop the daemon if the bootstrap is alive (F15).
+
+        Claims ``owner.lock`` first, so a Supervisor refused by a live
+        foreign owner fails here, before it stops that owner's worker or its
+        caller restores files over the owner's worker path.
+
+        Raises:
+            BootstrapError: a live foreign owner holds the lock.
+        """
+        if self.run_dir.is_dir():
+            self.owner.claim_owner(self.run_dir)
         st = self._state()
         if st is None or not BootstrapProcessProxy._bootstrap_alive(st):
             return
