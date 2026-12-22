@@ -184,9 +184,11 @@ def test_launch_env_hash_recorded(tmp_path):
     assert env_hash({"A": "1"}) != env_hash({"A": "2"})
 
 
-def test_invalid_respawn_and_status(tmp_path):
-    with pytest.raises(ValueError, match="bogus"):
-        make(tmp_path, respawn="bogus")
+def test_invalid_respawn_and_status(tmp_path, caplog):
+    # spec 5.2.18 (F17): a bad respawn mode warns and uses auto.
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.bootstrap"):
+        assert make(tmp_path, respawn="bogus").respawn == "auto"
+    assert any("bogus" in r.getMessage() for r in caplog.records)
     b = make(tmp_path)
     b.status = "weird"
     with pytest.raises(ValueError, match="weird"):

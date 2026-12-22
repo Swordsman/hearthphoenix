@@ -85,9 +85,20 @@ def test_timer_does_not_fire_after_handler_finishes():
     assert "handler-done" in out
 
 
-def test_invalid_timeout_raises_value_error():
-    with pytest.raises(ValueError, match="-1"):
-        install_graceful_shutdown(lambda: None, timeout=-1)
+def test_invalid_timeout_raises_value_error(caplog):
+    """spec 5.2.18 (F17): an invalid timeout warns and is treated as None."""
+    import logging
+    old_term = signal.getsignal(signal.SIGTERM)
+    old_int = signal.getsignal(signal.SIGINT)
+    try:
+        with caplog.at_level(logging.WARNING, logger="hearthphoenix.worker.signals"):
+            install_graceful_shutdown(lambda: None, timeout=-1)
+        assert signal.getsignal(signal.SIGTERM) is not old_term
+        assert any("-1" in r.getMessage() and "None" in r.getMessage()
+                   for r in caplog.records)
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
 
 
 def test_default_timeout_is_none_installs_handlers():

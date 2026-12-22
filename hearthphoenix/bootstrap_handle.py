@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -24,6 +25,8 @@ import time
 from pathlib import Path
 
 from .procid import same_process
+
+logger = logging.getLogger(__name__)
 
 
 class BootstrapError(RuntimeError):
@@ -63,8 +66,10 @@ class BootstrapHandle:
         forwarded as ``--reprobe-interval`` (the bootstrap validates it and
         falls back to its default 600.0 with a warning).
         """
-        if respawn not in ("auto", "hold"):
-            raise ValueError(f"respawn must be 'auto' or 'hold': {respawn!r}")
+        if respawn not in ("auto", "hold"):  # spec 5.2.18: warn, never raise
+            logger.warning("BootstrapHandle.launch respawn=%r is not 'auto' or "
+                           "'hold'; using 'auto'", respawn)
+            respawn = "auto"
         run_dir = Path(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         fifo = run_dir / "control.fifo"

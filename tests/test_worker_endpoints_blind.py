@@ -63,21 +63,28 @@ def started():
 
 # ---- endpoint_from_env ----
 
-def test_unknown_transport_names_value_and_list():
-    with pytest.raises(ValueError) as ei:
-        endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "carrier-pigeon"})
-    msg = str(ei.value)
+# spec 5.2.18 (F17): these used to raise ValueError; now each warns once,
+# naming the setting and the value used, and returns a working default.
+
+def test_unknown_transport_names_value_and_list(caplog):
+    import logging
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.worker.endpoints"):
+        ep = endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "carrier-pigeon"})
+    assert type(ep).__name__ == "HttpEndpoint"
+    msg = " ".join(r.getMessage() for r in caplog.records)
     assert "carrier-pigeon" in msg and "rest" in msg and "socket" in msg
 
 
-def test_socket_without_path_or_port_raises():
-    with pytest.raises(ValueError):
-        endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "socket"})
+def test_socket_without_path_or_port_raises(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    ep = endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "socket"})
+    assert ep.path.startswith(str(tmp_path)) and ep.path.endswith(".sock")
 
 
-def test_file_without_path_raises():
-    with pytest.raises(ValueError):
-        endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "file"})
+def test_file_without_path_raises(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    ep = endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "file"})
+    assert ep.path.startswith(str(tmp_path))
 
 
 @pytest.mark.parametrize("name", ["rest", "http_adapter", "socket", "socket_adapter", "file",

@@ -116,12 +116,20 @@ def test_fresh_dir_without_state_is_launch_in_progress(tmp_path, captured):
         FleetManager(root).launch("s", ["true"])
 
 
-def test_invalid_args(tmp_path, captured):
+def test_invalid_args(tmp_path, captured, caplog):
+    """spec 5.2.18 (F17): a bad respawn or priority warns and uses the
+    default; an invalid service name is still refused (it would act outside
+    the fleet root)."""
+    import logging
     f = FleetManager(tmp_path / "root")
-    with pytest.raises(ValueError, match="'sometimes'"):
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.fleet"):
         f.launch("s", ["true"], respawn="sometimes")
-    with pytest.raises(ValueError):
-        f.launch("s", ["true"], priority="1")
+        f.launch("t", ["true"], priority="x")
+    meta_s = json.loads((tmp_path / "root" / "s" / "meta.json").read_text())
+    meta_t = json.loads((tmp_path / "root" / "t" / "meta.json").read_text())
+    assert meta_s["respawn"] == "auto" and meta_t["priority"] == 0
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "'sometimes'" in text and "'x'" in text
     with pytest.raises(ValueError):
         f.launch("../x", ["true"])
 

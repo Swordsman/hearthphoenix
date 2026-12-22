@@ -86,8 +86,9 @@ def test_socket_modes(name):
     ep = endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": name, "HEARTH_PHOENIX_SOCKET_PORT": "4000",
                             "HEARTH_PHOENIX_SOCKET_HOST": "0.0.0.0"})
     assert ep.host == "0.0.0.0"
-    with pytest.raises(ValueError):
-        endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": name})
+    # spec 5.2.18 (F17): neither path nor port gives a default Unix socket.
+    ep = endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": name})
+    assert ep.path is not None and ep.path.endswith(".sock")
 
 
 def test_file():
@@ -96,8 +97,9 @@ def test_file():
     assert isinstance(ep, FileEndpoint) and ep.path == "/x/h" and ep.interval == 0.25
     ep = endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "file", "HEARTH_PHOENIX_HEARTBEAT_PATH": "/x/h"})
     assert ep.interval == 1.0
-    with pytest.raises(ValueError):
-        endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "file"})
+    # spec 5.2.18 (F17): a missing heartbeat path gets a default path.
+    ep = endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "file"})
+    assert ep.path.endswith(".heartbeat.json")
 
 
 @pytest.mark.parametrize("name,cls", [("pipe", PipeEndpoint), ("pipe_adapter", PipeEndpoint),
@@ -106,11 +108,14 @@ def test_simple_names(name, cls):
     assert type(endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": name})) is cls
 
 
-def test_unknown_transport_fixture():
-    with pytest.raises(ValueError) as ei:
-        endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "carrier-pigeon"})
-    assert "carrier-pigeon" in str(ei.value) and "rest" in str(ei.value)
-    assert "pipe_adapter" in str(ei.value)
+def test_unknown_transport_fixture(caplog):
+    # spec 5.2.18 (F17): unknown name warns and uses the default (rest).
+    import logging
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.worker.endpoints"):
+        ep = endpoint_from_env({"HEARTH_PHOENIX_TRANSPORT": "carrier-pigeon"})
+    assert isinstance(ep, HttpEndpoint) and ep.port == 9876
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "carrier-pigeon" in text and "rest" in text and "pipe_adapter" in text
 
 
 def test_null_endpoint():

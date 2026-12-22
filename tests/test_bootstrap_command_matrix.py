@@ -151,11 +151,15 @@ def test_cli_respawn_and_config_hash(monkeypatch, tmp_path):
     assert seen["st"]["config_hash"] == "abc" and seen["st"]["respawn"] == "hold"
 
 
-def test_respawn_default_auto(tmp_path):
+def test_respawn_default_auto(tmp_path, caplog):
     b = Bootstrap(["true"], tmp_path / "f", tmp_path / "s")
     assert b.respawn == "auto"
-    with pytest.raises(ValueError):
-        Bootstrap(["true"], tmp_path / "f", tmp_path / "s", respawn="x")
+    # spec 5.2.18 (F17): an unknown mode warns and uses auto instead of raising.
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.bootstrap"):
+        b = Bootstrap(["true"], tmp_path / "f", tmp_path / "s", respawn="x")
+    assert b.respawn == "auto"
+    assert any("'x'" in r.getMessage() and "auto" in r.getMessage()
+               for r in caplog.records)
 
 
 def test_daemon_env_fixed(tmp_path):

@@ -5,7 +5,8 @@ process that spawns the real daemon, relays commands via a named pipe,
 and reaps orphaned descendants using ``PR_SET_CHILD_SUBREAPER`` so the
 daemon can be killed and replaced without collapsing its process tree.
 
-Run as: ``python -m hearthphoenix.bootstrap --fifo PATH --state PATH -- CMD...``
+Run as: ``python -m hearthphoenix.bootstrap [--fifo PATH] [--state PATH] -- CMD...``
+(a missing path defaults to a private run dir, with a WARNING; spec 5.2.18)
 
 Commands (newline-delimited UTF-8 JSON objects, each line < 4096 bytes,
 written to the FIFO; every command takes optional ``expect_generation``
@@ -55,6 +56,7 @@ import sys
 import time
 from pathlib import Path
 
+from .defaults import default_run_dir, number_setting
 from .procid import proc_start_jiffies
 
 logger = logging.getLogger(__name__)
@@ -85,6 +87,11 @@ REPROBE_AFTER_NOT_FOUND = 3
 #: Exit codes meaning the command could not be found or executed.
 NOT_FOUND_CODES = (126, 127)
 CAUSES = ("died", "commanded")
+#: Default SIGTERM grace before SIGKILL, seconds.
+GRACEFUL_TIMEOUT_S = 30.0
+#: File names used when --fifo / --state are not given (spec 5.2.18).
+DEFAULT_FIFO_NAME = "cmd.fifo"
+DEFAULT_STATE_NAME = "state.json"
 
 
 def backoff_delay(k: int) -> float:
@@ -114,6 +121,47 @@ def reprobe_interval_setting(value) -> float:
                        "using default %.1f", value, REPROBE_INTERVAL_S)
         return REPROBE_INTERVAL_S
     return v
+
+
+def respawn_setting(value) -> str:
+    """Validate a respawn mode (spec 5.2.18: never raises).
+
+    None means ``auto`` silently; any other value outside
+    :data:`RESPAWN_MODES` logs one WARNING naming it and uses ``auto``.
+    """
+    if value is None:
+        return "auto"
+    if value not in RESPAWN_MODES:
+        logger.warning("respawn %r is not one of %s; using 'auto'", value, RESPAWN_MODES)
+        return "auto"
+    return value
+
+
+def default_control_paths(daemon_cmd: list[str], fifo: Path | None,
+                          state: Path | None) -> tuple[Path, Path]:
+    """Fill in a missing ``--fifo`` or ``--state`` (spec 5.2.18, F17).
+
+    A missing path is placed beside the given one (``cmd.fifo`` or
+    ``state.json`` in its directory); with neither given both go in the
+    private run dir ``${XDG_RUNTIME_DIR:-/tmp}/hearthphoenix-<uid>/<basename
+    of the daemon argv[0]>-<pid>/`` (0700). Each defaulted path logs one
+    WARNING naming the flag and the path chosen.
+    """
+    if fifo is not None and state is not None:
+        return fifo, state
+    given = fifo if fifo is not None else state
+    if given is not None and given.name not in (DEFAULT_FIFO_NAME, DEFAULT_STATE_NAME):
+        run_dir = given.absolute().parent
+    else:
+        name = os.path.basename(daemon_cmd[0]) if daemon_cmd else "daemon"
+        run_dir = default_run_dir(name)
+    if fifo is None:
+        fifo = run_dir / DEFAULT_FIFO_NAME
+        logger.warning("--fifo not given; using %s", fifo)
+    if state is None:
+        state = run_dir / DEFAULT_STATE_NAME
+        logger.warning("--state not given; using %s", state)
+    return fifo, state
 
 
 def env_hash(env: dict[str, str]) -> str:
@@ -177,12 +225,12 @@ class Bootstrap:
                  launch_env: dict[str, str] | None = None,
                  clock=time.monotonic,
                  reprobe_interval: float | None = None) -> None:
-        if respawn not in RESPAWN_MODES:
-            raise ValueError(f"respawn must be one of {RESPAWN_MODES}: {respawn!r}")
+        respawn = respawn_setting(respawn)
         self.daemon_cmd = list(daemon_cmd)
         self.fifo_path = Path(fifo_path)
         self.state_path = Path(state_path)
-        self.graceful_timeout = graceful_timeout
+        self.graceful_timeout = number_setting(
+            "graceful_timeout", graceful_timeout, GRACEFUL_TIMEOUT_S, minimum=0.0)
         self.respawn = respawn
         self.config_hash = config_hash
         self.launch_env = dict(os.environ if launch_env is None else launch_env)
@@ -666,11 +714,22 @@ class Bootstrap:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run a bootstrap from the command line; returns the exit code.
+
+    Missing ``--fifo``/``--state`` and unusable ``--graceful-timeout`` or
+    ``--respawn`` values never stop it (spec 5.2.18): each logs one WARNING
+    naming the flag and the value used. Only a missing daemon command is a
+    usage error.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fifo", required=True, type=Path)
-    parser.add_argument("--state", required=True, type=Path)
-    parser.add_argument("--graceful-timeout", type=float, default=30.0)
-    parser.add_argument("--respawn", choices=RESPAWN_MODES, default="auto")
+    parser.add_argument("--fifo", default=None, type=Path,
+                        help="control FIFO (default: cmd.fifo in a private run dir)")
+    parser.add_argument("--state", default=None, type=Path,
+                        help="state file (default: state.json in a private run dir)")
+    parser.add_argument("--graceful-timeout", default=None,
+                        help=f"seconds of SIGTERM grace (default {GRACEFUL_TIMEOUT_S})")
+    parser.add_argument("--respawn", default=None,
+                        help=f"one of {', '.join(RESPAWN_MODES)} (default auto)")
     parser.add_argument("--config-hash", default=None)
     parser.add_argument("--reprobe-interval", default=None,
                         help="seconds between respawn tries after 10 quick "
@@ -678,7 +737,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("cmd", nargs="+", help="daemon command")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
-    Bootstrap(args.cmd, args.fifo, args.state, args.graceful_timeout,
+    fifo, state = default_control_paths(args.cmd, args.fifo, args.state)
+    Bootstrap(args.cmd, fifo, state, args.graceful_timeout,
               respawn=args.respawn, config_hash=args.config_hash,
               reprobe_interval=args.reprobe_interval).run()
     return 0
