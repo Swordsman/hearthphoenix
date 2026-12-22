@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .contracts import Contract, precondition
+from .contracts import Contract
 from .health import HealthResult, HealthStatus
 
 logger = logging.getLogger(__name__)
@@ -39,23 +39,36 @@ class WorkerLifecycle(Contract):
 
         stdout: int | Any = subprocess.DEVNULL
         stderr: int | Any = subprocess.DEVNULL
+        stdin: int | Any = None
+        fh = None
 
         if self.log_mode == "inherit":
             stdout = None
             stderr = None
         elif self.log_mode == "file":
             log_path = self._ensure_log_file()
-            # Open in append mode; file handle will be inherited by child
+            # Open in append mode; the child inherits it, the parent closes its copy.
             fh = open(log_path, "a", encoding="utf-8")
             stdout = fh
             stderr = fh
 
-        proc = subprocess.Popen(
-            cmd,
-            env=env,
-            stdout=stdout,
-            stderr=stderr,
-        )
+        if config.get("HEARTH_PHOENIX_TRANSPORT") in ("pipe", "pipe_adapter"):
+            # Pipe transports talk over the worker's stdin/stdout (bytes mode).
+            stdin = subprocess.PIPE
+            stdout = subprocess.PIPE
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                env=env,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                start_new_session=True,
+            )
+        finally:
+            if fh is not None:
+                fh.close()
         return proc
 
     def _ensure_log_file(self) -> Path:
@@ -87,24 +100,55 @@ class WorkerLifecycle(Contract):
                     pass
             return log_path
 
-    @precondition(lambda self, proc, graceful_timeout=5.0: proc.poll() is None)
     def kill(self, proc: subprocess.Popen, graceful_timeout: float = 5.0) -> bool:
-        """Kill a worker process.
+        """Kill a worker process and its whole process group.
 
-        Returns True if the process exited gracefully, False if SIGKILL was required.
+        Sends SIGTERM to the worker's process group, waits ``graceful_timeout``
+        seconds, then SIGKILLs the group. An already-exited process returns True
+        without any signal. ``ProcessLookupError`` is treated as already gone.
+
+        Returns True if the worker exited gracefully (or had already exited),
+        False if SIGKILL was required.
         """
-        logger.info("Sending SIGTERM to worker PID %s", proc.pid)
-        proc.send_signal(signal.SIGTERM)
+        if proc.poll() is not None:
+            return True
+        logger.info("Sending SIGTERM to worker process group %s", proc.pid)
+        if not self._signal_group(proc, signal.SIGTERM):
+            proc.wait()
+            return True
         try:
             proc.wait(timeout=graceful_timeout)
-            return True
+            graceful = True
         except subprocess.TimeoutExpired:
             logger.warning(
                 "Worker PID %s did not exit gracefully; sending SIGKILL", proc.pid
             )
-            proc.kill()
-            proc.wait()
+            graceful = False
+        # SIGKILL the group regardless, so helpers that ignored SIGTERM or
+        # outlived the leader do not survive.
+        self._signal_group(proc, signal.SIGKILL)
+        proc.wait()
+        return graceful
+
+    @staticmethod
+    def _signal_group(proc: subprocess.Popen, sig: int) -> bool:
+        """Signal proc's process group; return False if it is already gone."""
+        try:
+            os.killpg(proc.pid, sig)
+            return True
+        except ProcessLookupError:
             return False
+        except PermissionError:
+            # Group id not ours (e.g. reused); fall back to the process itself.
+            try:
+                proc.send_signal(sig)
+                return True
+            except ProcessLookupError:
+                return False
+
+    def reset(self) -> None:
+        """Reset lifecycle state before restoring code; a no-op for direct workers."""
+        return None
 
     def await_healthy(
         self,
