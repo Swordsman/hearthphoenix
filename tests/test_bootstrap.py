@@ -79,43 +79,47 @@ def test_set_child_subreaper():
 
 def test_daemon_starts(bootstrap_proc):
     _, _, state = bootstrap_proc
-    st = _read_state(state, lambda s: s["daemon_pid"])
-    assert st["daemon_pid"] > 0
-    os.kill(st["daemon_pid"], 0)  # alive
+    st = _read_state(state, lambda s: s["daemon"])
+    assert st["daemon"]["pid"] > 0
+    os.kill(st["daemon"]["pid"], 0)  # alive
 
 
 def test_restart_command_cycles_daemon(bootstrap_proc):
     _, fifo, state = bootstrap_proc
-    st = _read_state(state, lambda s: s["daemon_pid"])
-    old_pid = st["daemon_pid"]
+    st = _read_state(state, lambda s: s["daemon"])
+    old_pid = st["daemon"]["pid"]
     _send(fifo, {"cmd": "restart"})
-    st = _read_state(state, lambda s: s["daemon_pid"] and s["daemon_pid"] != old_pid)
-    assert st["restarts"] >= 1
-    os.kill(st["daemon_pid"], 0)
+    st = _read_state(state, lambda s: s["daemon"] and s["daemon"]["pid"] != old_pid)
+    assert st["generation"] == 2 and st["restarts"] == 1
+    os.kill(st["daemon"]["pid"], 0)
 
 
 def test_daemon_crash_respawns(bootstrap_proc):
     _, _, state = bootstrap_proc
-    st = _read_state(state, lambda s: s["daemon_pid"])
-    old_pid = st["daemon_pid"]
+    st = _read_state(state, lambda s: s["daemon"])
+    old_pid = st["daemon"]["pid"]
     os.kill(old_pid, signal.SIGKILL)
-    st = _read_state(state, lambda s: s["daemon_pid"] and s["daemon_pid"] != old_pid)
-    assert st["restarts"] >= 1
+    st = _read_state(state, lambda s: s["daemon"] and s["daemon"]["pid"] != old_pid)
+    assert st["generation"] == 2 and st["restarts"] == 1
+    assert st["last_exit"]["signal"] == signal.SIGKILL
+    assert st["last_exit"]["generation"] == 1
 
 
 def test_stop_command_exits_cleanly(bootstrap_proc):
     proc, fifo, state = bootstrap_proc
-    st = _read_state(state, lambda s: s["daemon_pid"])
-    daemon_pid = st["daemon_pid"]
+    st = _read_state(state, lambda s: s["daemon"])
+    daemon_pid = st["daemon"]["pid"]
     _send(fifo, {"cmd": "stop"})
     assert proc.wait(timeout=10) == 0
     with pytest.raises(ProcessLookupError):
         os.kill(daemon_pid, 0)
+    st = json.loads(state.read_text())
+    assert st["status"] == "stopped" and st["held_exit"] is None
 
 
 def test_spawn_command(bootstrap_proc, tmp_path):
     _, fifo, state = bootstrap_proc
-    _read_state(state, lambda s: s["daemon_pid"])
+    _read_state(state, lambda s: s["daemon"])
     marker = tmp_path / "spawned.txt"
     _send(fifo, {"cmd": "spawn",
                  "argv": [sys.executable, "-c",
@@ -125,4 +129,4 @@ def test_spawn_command(bootstrap_proc, tmp_path):
         time.sleep(0.05)
     assert marker.read_text() == "hi"
     # spawned child gets reaped by the bootstrap, not left as a zombie
-    _read_state(state, lambda s: s["spawned"] and s["reaped"])
+    _read_state(state, lambda s: s["reaped"])

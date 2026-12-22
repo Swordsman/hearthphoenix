@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -33,6 +34,51 @@ logger = logging.getLogger(__name__)
 
 PR_SET_CHILD_SUBREAPER = 36
 PR_GET_CHILD_SUBREAPER = 37
+
+#: Maximum number of reaped pids kept in the state file (most recent wins).
+REAPED_CAP = 100
+
+STATUSES = ("running", "held-dead", "stopped", "backoff")
+RESPAWN_MODES = ("auto", "hold")
+
+
+def env_hash(env: dict[str, str]) -> str:
+    """Return the sha256 hex of *env* serialized as sorted-key JSON."""
+    blob = json.dumps(dict(env), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def read_state(state_path: Path) -> dict | None:
+    """Read a bootstrap state file; missing or corrupt reads as None.
+
+    Never raises: a missing, unreadable or unparseable file (or one whose
+    top level is not an object) is logged as a warning and reported absent.
+    """
+    try:
+        data = json.loads(Path(state_path).read_text())
+    except FileNotFoundError:
+        logger.warning("state file absent: %s", state_path)
+        return None
+    except (OSError, ValueError) as e:
+        logger.warning("state file unreadable %s: %s", state_path, e)
+        return None
+    if not isinstance(data, dict):
+        logger.warning("state file not an object: %s", state_path)
+        return None
+    return data
+
+
+def prior_generation(state: dict | None) -> int:
+    """Return the service generation recorded in *state* (0 if none)."""
+    if not state:
+        return 0
+    gens = [state.get("generation")]
+    daemon = state.get("daemon")
+    if isinstance(daemon, dict):
+        gens.append(daemon.get("generation"))
+    vals = [g for g in gens if isinstance(g, int) and not isinstance(g, bool)
+            and g >= 0]
+    return max(vals, default=0)
 
 
 def set_child_subreaper() -> bool:
@@ -52,15 +98,36 @@ class Bootstrap:
     """Immortal parent: spawn daemon, relay commands, reap descendants."""
 
     def __init__(self, daemon_cmd: list[str], fifo_path: Path, state_path: Path,
-                 graceful_timeout: float = 30.0) -> None:
-        self.daemon_cmd = daemon_cmd
+                 graceful_timeout: float = 30.0, respawn: str = "auto",
+                 config_hash: str | None = None,
+                 launch_env: dict[str, str] | None = None) -> None:
+        if respawn not in RESPAWN_MODES:
+            raise ValueError(f"respawn must be one of {RESPAWN_MODES}: {respawn!r}")
+        self.daemon_cmd = list(daemon_cmd)
         self.fifo_path = Path(fifo_path)
         self.state_path = Path(state_path)
         self.graceful_timeout = graceful_timeout
+        self.respawn = respawn
+        self.config_hash = config_hash
+        self.launch_env = dict(os.environ if launch_env is None else launch_env)
+        self.launch_env_hash = env_hash(self.launch_env)
         self.daemon_pid: int | None = None
-        self.restarts = 0
+        self.daemon: dict | None = None
+        self.status = "stopped"
+        self.last_exit: dict | None = None
+        self.respawn_at: float | None = None
         self.reaped: list[int] = []
-        self.spawned: list[int] = []
+        # Generation is service-scoped: continue from any prior state file.
+        prior = read_state(self.state_path) if self.state_path.exists() else None
+        self.generation = prior_generation(prior)
+        if prior:
+            if isinstance(prior.get("daemon"), dict):
+                self.daemon = dict(prior["daemon"])
+            if isinstance(prior.get("last_exit"), dict):
+                self.last_exit = dict(prior["last_exit"])
+            rp = prior.get("reaped")
+            if isinstance(rp, list):
+                self.reaped = [p for p in rp if isinstance(p, int)][-REAPED_CAP:]
         self._stopping = False
         self._sig_r, self._sig_w = os.pipe()
         for fd in (self._sig_r, self._sig_w):
@@ -69,15 +136,62 @@ class Bootstrap:
 
     # -- state ----------------------------------------------------------
 
+    @property
+    def restarts(self) -> int:
+        """Back-compat counter: always ``generation - 1`` (0 before spawn)."""
+        return max(self.generation - 1, 0)
+
+    def state_dict(self) -> dict:
+        """Return the v0.3.0 (spec 5.2.1) state-file payload."""
+        if self.status not in STATUSES:
+            raise ValueError(f"invalid status: {self.status!r}")
+        held = self.status == "held-dead"
+        return {
+            "bootstrap_pid": os.getpid(),
+            "status": self.status,
+            "daemon": dict(self.daemon) if self.daemon else None,
+            "generation": self.generation,
+            "respawn": self.respawn,
+            "restarts": self.restarts,
+            "argv": list(self.daemon_cmd),
+            "config_hash": self.config_hash,
+            "reaped": self.reaped[-REAPED_CAP:],
+            "last_exit": dict(self.last_exit) if self.last_exit else None,
+            "held_exit": (dict(self.last_exit)
+                          if held and self.last_exit else None),
+            "respawn_at": self.respawn_at if self.status == "backoff" else None,
+            "launch_env_hash": self.launch_env_hash,
+        }
+
     def _write_state(self) -> None:
-        state = {"bootstrap_pid": os.getpid(), "daemon_pid": self.daemon_pid,
-                 "daemon_start": (proc_start_jiffies(self.daemon_pid)
-                                  if self.daemon_pid else None),
-                 "restarts": self.restarts, "reaped": self.reaped,
-                 "spawned": self.spawned, "stopping": self._stopping}
-        tmp = self.state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state))
-        tmp.replace(self.state_path)
+        """Atomically write the state file (temp file + rename, same dir)."""
+        data = json.dumps(self.state_dict())
+        tmp = self.state_path.with_name(
+            f".{self.state_path.name}.{os.getpid()}.tmp")
+        try:
+            with open(tmp, "w") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(tmp, self.state_path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def _add_reaped(self, pid: int) -> None:
+        self.reaped.append(pid)
+        del self.reaped[:-REAPED_CAP]
+
+    def _record_exit(self, wstatus: int | None) -> None:
+        """Record the current daemon's death into ``last_exit``."""
+        code = sig = None
+        if wstatus is not None:
+            if os.WIFSIGNALED(wstatus):
+                sig = os.WTERMSIG(wstatus)
+            elif os.WIFEXITED(wstatus):
+                code = os.WEXITSTATUS(wstatus)
+        self.last_exit = {"code": code, "signal": sig, "at": time.time(),
+                          "generation": self.generation}
 
     # -- process management ---------------------------------------------
 
@@ -92,7 +206,18 @@ class Bootstrap:
 
     def _spawn_daemon(self) -> None:
         self.daemon_pid = self._fork_exec(self.daemon_cmd)
-        logger.info("daemon spawned: pid=%d", self.daemon_pid)
+        self.generation += 1
+        try:
+            pgid = os.getpgid(self.daemon_pid)
+        except OSError:
+            pgid = self.daemon_pid
+        self.daemon = {"pid": self.daemon_pid, "pgid": pgid,
+                       "start_jiffies": proc_start_jiffies(self.daemon_pid),
+                       "generation": self.generation}
+        self.status = "running"
+        self.respawn_at = None
+        logger.info("daemon spawned: pid=%d generation=%d",
+                    self.daemon_pid, self.generation)
         self._write_state()
 
     def _kill_daemon(self) -> None:
@@ -103,38 +228,47 @@ class Bootstrap:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             self.daemon_pid = None
+            self._record_exit(None)
             return
         deadline = time.monotonic() + self.graceful_timeout
         while time.monotonic() < deadline:
-            done, _ = os.waitpid(pid, os.WNOHANG)
+            done, wst = os.waitpid(pid, os.WNOHANG)
             if done == pid:
                 self.daemon_pid = None
+                self._record_exit(wst)
                 return
             time.sleep(0.05)
+        wst = None
         try:
             os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+            _, wst = os.waitpid(pid, 0)
         except (ProcessLookupError, ChildProcessError):
             pass
         self.daemon_pid = None
+        self._record_exit(wst)
 
     def _reap(self) -> None:
         """Reap all exited children; respawn the daemon if it died on us."""
         while True:
             try:
-                pid, _status = os.waitpid(-1, os.WNOHANG)
+                pid, wstatus = os.waitpid(-1, os.WNOHANG)
             except ChildProcessError:
                 return
             if pid == 0:
                 return
             if pid == self.daemon_pid:
                 self.daemon_pid = None
-                if not self._stopping:
+                self._record_exit(wstatus)
+                if self._stopping:
+                    self.status = "stopped"
+                elif self.respawn == "hold":
+                    logger.warning("daemon died; holding (respawn=hold)")
+                    self.status = "held-dead"
+                else:
                     logger.warning("daemon died; respawning")
-                    self.restarts += 1
                     self._spawn_daemon()
             else:
-                self.reaped.append(pid)
+                self._add_reaped(pid)
             self._write_state()
 
     # -- command handling ------------------------------------------------
@@ -147,14 +281,12 @@ class Bootstrap:
             return
         cmd = msg.get("cmd")
         if cmd == "restart":
-            self.restarts += 1
             self._kill_daemon()
             self._spawn_daemon()
         elif cmd == "stop":
             self._stopping = True
         elif cmd == "spawn" and isinstance(msg.get("argv"), list):
-            self.spawned.append(self._fork_exec([str(a) for a in msg["argv"]]))
-            self._write_state()
+            self._fork_exec([str(a) for a in msg["argv"]])
         else:
             logger.warning("unknown command: %r", msg)
 
@@ -194,6 +326,7 @@ class Bootstrap:
                             self._handle(line.decode())
             self._reap()
         self._kill_daemon()
+        self.status = "stopped"
         self._write_state()
         os.close(fifo_fd)
 
@@ -203,10 +336,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fifo", required=True, type=Path)
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--graceful-timeout", type=float, default=30.0)
+    parser.add_argument("--respawn", choices=RESPAWN_MODES, default="auto")
+    parser.add_argument("--config-hash", default=None)
     parser.add_argument("cmd", nargs="+", help="daemon command")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
-    Bootstrap(args.cmd, args.fifo, args.state, args.graceful_timeout).run()
+    Bootstrap(args.cmd, args.fifo, args.state, args.graceful_timeout,
+              respawn=args.respawn, config_hash=args.config_hash).run()
     return 0
 
 
