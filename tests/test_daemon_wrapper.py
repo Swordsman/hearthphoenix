@@ -296,14 +296,16 @@ class TestBackendHealthState:
             w.stop()
 
     def test_unrecoverable_never_left_by_health(self):
+        # spec 5.2.17: "unrecoverable" became "quarantined"; health still
+        # never leaves it (only a stable reprobe trial does).
         check = Scripted([HealthStatus.HEALTHY])
         w = self._wrapper(check)
         w.start()
         try:
-            w._set_state("unrecoverable")
+            w._set_state("quarantined")
             calls = check.calls
             time.sleep(0.2)
-            assert w.state == "unrecoverable"
+            assert w.state == "quarantined"
             assert check.calls == calls
         finally:
             w.stop()
@@ -339,6 +341,8 @@ class TestPipeBinding:
             w.stop()
 
     def test_max_restarts_unrecoverable(self):
+        # spec 5.2.17: exhausting max_restarts now quarantines (with a
+        # reprobe scheduled) instead of the terminal "unrecoverable".
         backend = PipeLikeBackend()
         lc = MagicMock()
         lc.spawn.side_effect = lambda cmd, cfg: _proc(alive=False, code=1)
@@ -349,8 +353,9 @@ class TestPipeBinding:
         )
         w.start()
         try:
-            assert _wait_for(lambda: w.state == "unrecoverable", timeout=8.0)
+            assert _wait_for(lambda: w.state == "quarantined", timeout=8.0)
             time.sleep(0.2)
-            assert w.state == "unrecoverable"
+            assert w.state == "quarantined"
+            assert w.status()["recovery"]["quarantined_since"] is not None
         finally:
             w.stop()

@@ -26,10 +26,10 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, TextIO
+from typing import Mapping, Optional, TextIO
 
 from .fleet import FleetManager
-from .mcp_server import McpWorkerServer
+from .mcp_server import INVALID_REQUEST, McpWorkerServer  # noqa: F401 (re-export)
 
 logger = logging.getLogger(__name__)
 
@@ -39,26 +39,13 @@ EXIT_FAILURE = 1
 EXIT_USAGE = 2
 NO_ROOT_REASON = f"no --root and no {ROOT_ENV}"
 
-# JSON-RPC 2.0: the line parsed but is not a request object.
-INVALID_REQUEST = -32600
-
-
 class HerdServer(McpWorkerServer):
-    """McpWorkerServer that answers a non-object request line with a
-    JSON-RPC error instead of letting it end the serve loop.
+    """The herd's MCP server: McpWorkerServer over a FleetManager.
 
-    A long-running herd must survive any input an agent sends; the base
-    ``handle`` assumes a dict and would raise on e.g. ``[]`` or ``5``.
+    A non-object request line is answered with JSON-RPC error -32600 by
+    :meth:`McpWorkerServer.handle` itself, so a long-running herd survives
+    any input an agent sends.
     """
-
-    def handle(self, request: Any) -> Optional[Dict[str, Any]]:
-        """Reject non-object requests with -32600, else defer to the base."""
-        if not isinstance(request, dict):
-            return {"jsonrpc": "2.0", "id": None,
-                    "error": {"code": INVALID_REQUEST,
-                              "message": "invalid request: expected a JSON "
-                                         f"object, got {type(request).__name__}"}}
-        return super().handle(request)
 
 
 def resolve_root(explicit: str | os.PathLike[str] | None,

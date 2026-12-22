@@ -80,6 +80,7 @@ class Supervisor(Contract):
         self._ladder_lock = threading.RLock()
         self._last_change_at: float | None = None
         self._ladder = self._load_ladder()
+        self._pending_failure: Failure | None = None
         self._spawned_at = time.monotonic()
         self._clean_warned: set[tuple[str, str]] = set()
         self._monitor_thread: threading.Thread | None = None
@@ -107,7 +108,8 @@ class Supervisor(Contract):
             running       — worker is up and healthy
             updated       — new version deployed, awaiting health confirmation
             rolling_back  — reverting to safe version
-            degraded      — worker missing, attempting recovery
+            degraded      — worker missing, attempting recovery (after a failed
+                            rollback the recovery ladder continues on its own)
             quarantined   — recovery ladder exhausted: no worker runs except a
                             scheduled reprobe trial (spec 5.2.17); replaces
                             the old ``unrecoverable``, which is never set
@@ -343,6 +345,7 @@ class Supervisor(Contract):
         )
 
     def _update_locked(self, source_path: str | Path) -> dict[str, Any]:
+        self._take_pending_failure()  # a new deliberate change supersedes it
         source_path = Path(source_path).expanduser().resolve()
         if not source_path.exists():
             raise FileNotFoundError(f"Source path does not exist: {source_path}")
@@ -421,7 +424,14 @@ class Supervisor(Contract):
         return self._attempt_recovery_after_rollback(rollback_result)
 
     def _attempt_recovery_after_rollback(self, health: HealthResult) -> dict[str, Any]:
-        """Enter DEGRADED and attempt a cold restart from worker_cmd."""
+        """Enter DEGRADED and attempt a cold restart from worker_cmd.
+
+        When the cold restart fails too, the outcome is handed to the
+        recovery ladder (spec 5.2.17: no runtime step waits on a human): a
+        failure is queued for the monitor, which continues with rollback,
+        older, clean and finally quarantine with reprobe. The returned dict
+        keeps its documented ``rollback-failed`` shape.
+        """
         self._set_state("degraded")
         if self.worker_cmd:
             config = self.transport.configure()
@@ -438,14 +448,34 @@ class Supervisor(Contract):
             except Exception:
                 logger.exception("Cold restart failed after rollback failure")
         with self._lock:
-            self._started = False
+            self._proc = None
             self._state = "degraded"
+            started = self._started
+        if started:
+            self._queue_ladder_failure()
         return {"success": False, "action": "rollback-failed", "state": self.state, "health": health}
+
+    def _queue_ladder_failure(self) -> None:
+        """Queue a post-change failure for the monitor's ladder (rollback-failed path)."""
+        now = time.time()
+        with self._ladder_lock:
+            self._pending_failure = Failure(
+                at=now, exit_code=None, signal=None, uptime=0.0, alive=False,
+                since_change=0.0)
+        logger.warning("Update rollback and cold restart failed; the recovery ladder "
+                       "takes over (rollback, older, clean, quarantine with reprobe)")
+
+    def _take_pending_failure(self) -> Failure | None:
+        """Pop the failure queued by the rollback-failed path, if any."""
+        with self._ladder_lock:
+            failure, self._pending_failure = self._pending_failure, None
+        return failure
 
     def stop(self) -> None:
         """Stop the supervisor and worker, leaving no live worker behind."""
         with self._op_lock:
             self._stop_event.set()
+            self._take_pending_failure()
             with self._lock:
                 self._started = False
                 self._state = "cold"
@@ -851,7 +881,11 @@ class Supervisor(Contract):
         if not started or state in ("updated", "rolling_back"):
             return
         if proc is None:
-            self._maybe_reprobe()
+            pending = self._take_pending_failure()
+            if pending is not None:
+                self._recover(None, pending)
+            else:
+                self._maybe_reprobe()
             return
         rc = proc.poll()
         if rc is None:
