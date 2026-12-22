@@ -31,7 +31,11 @@ def fleet(tmp_path):
     for name in f.services():
         h = f.get(name)
         if h.proc is not None and h.proc.poll() is None:
-            h.proc.kill()
+            h.proc.terminate()  # graceful: bootstrap stops its daemon
+            try:
+                h.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                h.proc.kill()
             h.proc.wait()
 
 

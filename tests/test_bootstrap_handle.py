@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import time
 
@@ -31,7 +32,11 @@ def handle(tmp_path):
                                graceful_timeout=2.0)
     yield h
     if h.proc is not None and h.proc.poll() is None:
-        h.proc.kill()
+        h.proc.terminate()  # graceful: bootstrap stops its daemon
+        try:
+            h.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            h.proc.kill()
         h.proc.wait()
 
 

@@ -54,7 +54,11 @@ def bootstrap_proc(tmp_path):
     )
     yield proc, fifo, state
     if proc.poll() is None:
-        proc.kill()
+        proc.terminate()  # graceful: bootstrap stops its daemon
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
         proc.wait()
 
 

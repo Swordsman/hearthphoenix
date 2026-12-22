@@ -101,12 +101,12 @@ TEST_TAG_ENV = "HEARTH_PHOENIX_TEST_TAG"
 
 
 @pytest.fixture
-def reap_test_processes(monkeypatch):
-    """Tag every process started during one test and SIGKILL survivors at teardown.
+def reap_test_processes(monkeypatch, request):
+    """Tag every process started during one test; kill survivors at teardown.
 
-    Catches daemons and spawned children orphaned when a test kills its
-    bootstrap (they get reparented away, so killing the bootstrap alone
-    leaves them running).
+    Survivors fail the test (pids and command lines listed) unless it is
+    marked ``hard_kill``, i.e. it deliberately SIGKILLs a bootstrap so
+    orphaned children are expected.
     """
     tag = uuid.uuid4().hex
     monkeypatch.setenv(TEST_TAG_ENV, tag)
@@ -115,6 +115,7 @@ def reap_test_processes(monkeypatch):
         return
     needle = f"{TEST_TAG_ENV}={tag}".encode()
     import time
+    killed: dict[int, str] = {}
     for _ in range(3):
         pids = []
         for name in os.listdir("/proc"):
@@ -122,15 +123,23 @@ def reap_test_processes(monkeypatch):
                 continue
             try:
                 with open(f"/proc/{name}/environ", "rb") as fh:
-                    if needle in fh.read().split(b"\0"):
-                        pids.append(int(name))
+                    if needle not in fh.read().split(b"\0"):
+                        continue
+                with open(f"/proc/{name}/cmdline", "rb") as fh:
+                    cmd = fh.read().replace(b"\0", b" ").decode(errors="replace").strip()
             except OSError:
                 continue
+            pids.append(int(name))
+            killed.setdefault(int(name), cmd)
         if not pids:
-            return
+            break
         for pid in pids:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
         time.sleep(0.1)
+    if killed and request.node.get_closest_marker("hard_kill") is None:
+        lines = "\n".join(f"  pid={p} cmdline={c!r}" for p, c in killed.items())
+        pytest.fail(f"test left {len(killed)} process(es) behind (killed):\n{lines}",
+                    pytrace=False)
