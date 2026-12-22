@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Example HTTP worker using the REST transport."""
+"""HTTP worker: WorkerApp's REST endpoint serves GET /health.
+
+Run:
+    HEARTH_PHOENIX_TRANSPORT=rest HEARTH_PHOENIX_REST_PORT=18002 \\
+        python examples/http_worker.py
+    curl http://127.0.0.1:18002/health
+
+The endpoint is created by WorkerApp from the environment; this script
+does not run its own HTTP server.
+"""
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from hearthphoenix.worker import WorkerApp
 
-app = WorkerApp()
-port = int(os.environ.get("HEARTH_PHOENIX_REST_PORT", "9876"))
+logger = logging.getLogger("http_worker")
 
-logging.basicConfig(level=logging.INFO)
+app = WorkerApp()
 
 
 @app.health_check
@@ -23,25 +28,10 @@ def health():
 
 @app.run
 def main():
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path == "/health":
-                body = json.dumps(health()).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
-            else:
-                self.send_response(404)
-                self.end_headers()
-
-        def log_message(self, format, *args):
-            logging.info(format, *args)
-
-    server = HTTPServer(("127.0.0.1", port), Handler)
-    logging.info("HTTP worker listening on port %s", port)
-    server.serve_forever()
+    logger.info("HTTP worker running.")
+    app.stopping.wait()
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
     app.start()
