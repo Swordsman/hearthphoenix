@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import sys
@@ -100,7 +101,8 @@ def test_bootstrap_death_resurrected_generation_continues(env):
     assert a.daemon_pid != old_daemon
     assert _wait(lambda: not os.path.exists(f"/proc/{old_daemon}")
                  or open(f"/proc/{old_daemon}/stat").read().split()[2] == "Z")
-    assert loop._detector("a").crash_count == 1
+    rec = json.loads((fleet.root / "a" / "recovery.json").read_text())
+    assert (rec["rung"], rec["attempts"]) == ("restart", 1)  # one failure (F16)
     loop.tick()
     assert read_health(fleet.root / "a")["status"] == "healthy"
 

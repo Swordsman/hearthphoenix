@@ -1,4 +1,9 @@
-"""Unit tests for the FleetHealthLoop restart policy (no real processes)."""
+"""Unit tests for the FleetHealthLoop restart policy (no real processes).
+
+The F14 (c)/(d) tests (crash loop -> degraded + FIFO stop, re-armed only by
+an operator) are superseded by the F16 recovery ladder; their replacements
+are in tests/test_fleet_recovery.py, each naming the test it replaces.
+"""
 
 from __future__ import annotations
 
@@ -171,48 +176,6 @@ def test_hold_mode_report_only(fleet, cmds):
     assert read_health(fleet.root / "hd")["consecutive_failures"] == 6
 
 
-def test_crash_loop_degraded_and_stop(fleet, cmds):
-    """Fixture crash-loop-degraded: 3 restarts in window -> degraded + stop."""
-    d = make_service(fleet.root, "a")
-    r = [UNHEALTHY]
-    loop = loop_for(fleet, "a", r, unhealthy_threshold=1)
-    loop.tick()                      # restart 1 (expect 1)
-    set_gen(d, 2); loop.tick()       # restart 2 (expect 2)
-    set_gen(d, 3); rec = loop.tick() # restart 3 -> degraded
-    assert cmds == [("restart", 1), ("restart", 2), ("restart", 3), ("stop", 4)]
-    assert rec["a"]["status"] == "degraded"
-    for _ in range(3):
-        assert loop.tick()["a"]["status"] == "degraded"
-    assert len(cmds) == 4  # no further restarts while degraded
-    assert read_health(d)["status"] == "degraded"
-
-
-def test_unrequested_generation_deltas_count(fleet, cmds):
-    """F14 b: generation increases the loop did not cause are crashes."""
-    d = make_service(fleet.root, "a")
-    loop = loop_for(fleet, "a", [HEALTHY])
-    loop.tick()
-    set_gen(d, 3)  # delta 2: two unrequested respawns
-    assert loop.tick()["a"]["status"] == "healthy"
-    set_gen(d, 4)
-    rec = loop.tick()["a"]
-    assert rec["status"] == "degraded"
-    assert cmds == [("stop", 4)]
-
-
-def test_own_restart_not_double_counted(fleet, cmds):
-    d = make_service(fleet.root, "a")
-    r = [UNHEALTHY]
-    loop = loop_for(fleet, "a", r, unhealthy_threshold=1)
-    loop.tick()                      # restart (1 crash)
-    set_gen(d, 2)
-    r[0] = HEALTHY
-    loop.tick()                      # caused change: not counted again
-    set_gen(d, 3)
-    assert loop.tick()["a"]["status"] == "healthy"  # 2 crashes only
-    assert loop._detector("a").crash_count == 2
-
-
 def test_backoff_records_unhealthy_no_restart(fleet, cmds):
     """F14 a."""
     make_service(fleet.root, "a", status="backoff")
@@ -220,44 +183,6 @@ def test_backoff_records_unhealthy_no_restart(fleet, cmds):
     for _ in range(4):
         rec = loop.tick()["a"]
     assert rec["status"] == "unhealthy" and cmds == []
-
-
-def test_manual_restart_rearms(fleet, cmds):
-    """F14 d / spec 5.6: generation change while degraded clears it."""
-    d = make_service(fleet.root, "a")
-    r = [UNHEALTHY]
-    loop = loop_for(fleet, "a", r, unhealthy_threshold=1)
-    loop.tick(); set_gen(d, 2); loop.tick(); set_gen(d, 3); loop.tick()
-    assert read_health(d)["status"] == "degraded"
-    n = len(cmds)
-    set_gen(d, 4)  # operator restart
-    r[0] = HEALTHY
-    rec = loop.tick()["a"]
-    assert rec["status"] == "healthy" and len(cmds) == n
-    assert loop._detector("a").crash_count == 0
-    r[0] = UNHEALTHY
-    loop.tick()
-    assert cmds[-1] == ("restart", 4)
-
-
-def test_degraded_persists_across_loop_restart(fleet, cmds):
-    d = make_service(fleet.root, "a", generation=5)
-    fleet_health.write_health(d, {"status": "degraded", "consecutive_failures": 0,
-                                  "last_check": 0.0, "generation": 5})
-    loop = loop_for(fleet, "a", [UNHEALTHY], unhealthy_threshold=1)
-    for _ in range(3):
-        assert loop.tick()["a"]["status"] == "degraded"
-    assert cmds == []
-    set_gen(d, 6)
-    assert loop.tick()["a"]["status"] == "unhealthy"  # re-armed
-
-
-def test_degraded_rearms_if_generation_moved_while_unwatched(fleet, cmds):
-    d = make_service(fleet.root, "a", generation=7)
-    fleet_health.write_health(d, {"status": "degraded", "consecutive_failures": 0,
-                                  "last_check": 0.0, "generation": 5})
-    loop = loop_for(fleet, "a", [HEALTHY])
-    assert loop.tick()["a"]["status"] == "healthy"
 
 
 def test_bootstrap_death_resurrects_from_meta(fleet, cmds, monkeypatch):
@@ -271,22 +196,8 @@ def test_bootstrap_death_resurrects_from_meta(fleet, cmds, monkeypatch):
     loop.tick()
     assert killed == [DEAD_PID]
     assert cmds == [("launch", ["sleep", "100"], 2.5, "auto", "1", "/tmp")]
-    assert loop._detector("a").crash_count == 1
-
-
-def test_bootstrap_death_counts_toward_crash_loop(fleet, cmds, monkeypatch):
-    monkeypatch.setattr(fleet_health.os, "killpg", lambda pg, sig: None)
-    meta = {"daemon_cmd": ["x"], "graceful_timeout": 1.0, "respawn": "auto",
-            "env": None, "cwd": None}
-    d = make_service(fleet.root, "a", bootstrap_alive=False, meta=meta)
-    loop = loop_for(fleet, "a", [HEALTHY])
-    loop.tick()
-    set_gen(d, 2); loop.tick()
-    set_gen(d, 3); rec = loop.tick()["a"]
-    assert [c[0] for c in cmds] == ["launch", "launch", "launch", "stop"]
-    assert cmds[-1] == ("stop", 4) and rec["status"] == "degraded"
-    loop.tick()
-    assert len(cmds) == 4
+    rec = json.loads((fleet.root / "a" / "recovery.json").read_text())
+    assert (rec["rung"], rec["attempts"]) == ("restart", 1)  # one failure
 
 
 def test_stopped_dead_bootstrap_not_resurrected(fleet, cmds):
