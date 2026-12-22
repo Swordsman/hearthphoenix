@@ -10,7 +10,7 @@ from typing import Any
 
 from ...health import HealthResult, HealthStatus
 from ..protocol import InterfaceDirection, Message
-from .base import InterfaceAdapter
+from .base import InterfaceAdapter, coerce_direction
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +22,7 @@ class CliAdapter(InterfaceAdapter):
     the Message as JSON via stdin, and captures stdout as the response.
     Stateless — one subprocess per request.
 
-    FRONTEND: ``DaemonWrapper`` is invoked as a CLI subprocess by an external
-    caller. ``argv[1]`` maps to ``Message.action``, stdin maps to
-    ``Message.payload``, stdout carries the serialised response.
-    A disabled CLI frontend raises ``SystemExit(1)``.
+    Only BACKEND is supported; FRONTEND or BIDIRECTIONAL raises ValueError.
     """
 
     def __init__(
@@ -33,9 +30,12 @@ class CliAdapter(InterfaceAdapter):
         name: str,
         *,
         cmd: list[str] | None = None,
-        direction: InterfaceDirection = InterfaceDirection.BIDIRECTIONAL,
+        direction: InterfaceDirection | str = InterfaceDirection.BACKEND,
     ) -> None:
         super().__init__(name)
+        direction = coerce_direction(direction)
+        if direction is not InterfaceDirection.BACKEND:
+            raise ValueError("CliAdapter supports BACKEND only")
         self.cmd = cmd or []
         self._direction = direction
         self._enabled = True
@@ -55,8 +55,6 @@ class CliAdapter(InterfaceAdapter):
         self._enabled = False
 
     def send(self, message: Message, timeout: float = 30.0) -> Message:
-        if self._direction == InterfaceDirection.FRONTEND:
-            return self._frontend_send(message, timeout)
         return self._backend_send(message, timeout)
 
     def health_check(self, timeout: float) -> HealthResult:
@@ -158,15 +156,3 @@ class CliAdapter(InterfaceAdapter):
                 payload={"reason": str(exc)},
                 metadata={"source": self.name, "error_code": "SEND_ERROR"},
             )
-
-    def _frontend_send(self, message: Message, timeout: float) -> Message:
-        """Frontend mode: one-shot invocation handled by the DaemonWrapper CLI."""
-        # This is a placeholder — in real usage, the external caller invokes
-        # the DaemonWrapper as a CLI.  The disabled state returns an error.
-        if not self._enabled:
-            raise SystemExit(1)
-        return Message(
-            action="error",
-            payload={"reason": "cli_frontend_not_implemented"},
-            metadata={"source": self.name, "error_code": "NOT_IMPLEMENTED"},
-        )
