@@ -134,8 +134,6 @@ def test_restarts_incremented_and_death_recorded(rig):
     assert le is not None and le["generation"] == 1
 
 
-@pytest.mark.xfail(strict=True, reason="defect: bootstrap records a commanded "
-                   "daemon death in last_exit only, never in reaped")
 def test_reaped_records_old_pid(rig):
     s1, s2 = _self_restart(rig)
     assert s1["daemon"]["pid"] in s2["reaped"]
