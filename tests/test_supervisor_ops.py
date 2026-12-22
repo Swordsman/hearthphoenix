@@ -13,7 +13,7 @@ from hearthphoenix.health import HealthResult, HealthStatus
 from hearthphoenix.snapshot import SnapshotManager
 from hearthphoenix.supervisor import Supervisor
 
-STATES = {"cold", "running", "updated", "rolling_back", "degraded", "unrecoverable"}
+STATES = {"cold", "running", "updated", "rolling_back", "degraded", "quarantined"}
 
 
 class FakeProc:
