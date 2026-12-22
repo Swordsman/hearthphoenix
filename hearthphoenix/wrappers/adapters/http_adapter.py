@@ -13,7 +13,7 @@ from collections.abc import Callable
 
 from ...health import HealthResult, HealthStatus
 from ..protocol import InterfaceDirection, Message
-from .base import InterfaceAdapter
+from .base import InterfaceAdapter, coerce_direction
 
 logger = logging.getLogger(__name__)
 
@@ -89,13 +89,13 @@ class HttpAdapter(InterfaceAdapter):
         port: int = 8080,
         host: str = "127.0.0.1",
         backend_url: str | None = None,
-        direction: InterfaceDirection = InterfaceDirection.BIDIRECTIONAL,
+        direction: InterfaceDirection | str = InterfaceDirection.BIDIRECTIONAL,
     ) -> None:
         super().__init__(name)
         self.port = port
         self.host = host
         self.backend_url = backend_url
-        self._direction = direction
+        self._direction = coerce_direction(direction)
         self._server: ThreadingHTTPServer | None = None
         self._server_thread: threading.Thread | None = None
         self._running = False

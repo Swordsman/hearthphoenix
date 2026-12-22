@@ -9,6 +9,22 @@ from ..protocol import InterfaceDirection, Message
 from ...health import HealthResult
 
 
+def coerce_direction(value: InterfaceDirection | str) -> InterfaceDirection:
+    """Convert *value* to an InterfaceDirection.
+
+    Accepts an InterfaceDirection or its string value ("frontend", "backend",
+    "bidirectional"); anything else raises ValueError naming the value.
+    """
+    if isinstance(value, InterfaceDirection):
+        return value
+    if isinstance(value, str):
+        try:
+            return InterfaceDirection(value)
+        except ValueError:
+            pass
+    raise ValueError(f"Invalid interface direction: {value!r}")
+
+
 class InterfaceAdapter(ABC):
     """A single protocol interface — can be frontend, backend, or both.
 

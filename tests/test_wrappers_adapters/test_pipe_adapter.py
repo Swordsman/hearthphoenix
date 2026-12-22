@@ -84,8 +84,13 @@ class TestPipeAdapter:
         assert resp.payload["reason"] == "pipe_not_open"
 
     def test_frontend_start_stop(self):
-        adapter = PipeAdapter("fe", direction=InterfaceDirection.FRONTEND)
+        import io
+        adapter = PipeAdapter("fe", direction=InterfaceDirection.FRONTEND,
+                              in_stream=io.BytesIO(b""), out_stream=io.BytesIO())
         adapter.start()
         assert adapter.is_connected()
         adapter.stop()
         assert not adapter.is_connected()
+
+    def test_default_is_backend(self):
+        assert PipeAdapter("a").direction == InterfaceDirection.BACKEND

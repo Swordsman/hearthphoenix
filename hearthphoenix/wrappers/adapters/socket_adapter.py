@@ -15,7 +15,7 @@ from typing import Any
 
 from ...health import HealthResult, HealthStatus
 from ..protocol import InterfaceDirection, Message
-from .base import InterfaceAdapter
+from .base import InterfaceAdapter, coerce_direction
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +34,7 @@ class SocketAdapter(InterfaceAdapter):
         socket_path: str | None = None,
         port: int | None = None,
         host: str = "127.0.0.1",
-        direction: InterfaceDirection = InterfaceDirection.BIDIRECTIONAL,
+        direction: InterfaceDirection | str = InterfaceDirection.BIDIRECTIONAL,
     ) -> None:
         super().__init__(name)
         self._use_unix = hasattr(socket, "AF_UNIX")
@@ -47,7 +47,7 @@ class SocketAdapter(InterfaceAdapter):
             self.socket_path = ""
             self.port = port or 0
         self.host = host
-        self._direction = direction
+        self._direction = coerce_direction(direction)
         self._sock: socket.socket | None = None
         self._server_sock: socket.socket | None = None
         self._connected = False

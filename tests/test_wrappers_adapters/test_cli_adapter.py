@@ -65,8 +65,10 @@ class TestCliAdapter:
         adapter.stop()
         assert adapter.is_connected() is False
 
-    def test_frontend_disabled_raises_systemexit(self):
-        adapter = CliAdapter("fe", direction=InterfaceDirection.FRONTEND)
-        adapter.stop()  # disables
-        with pytest.raises(SystemExit):
-            adapter.send(Message(action="x"))
+    def test_default_is_backend(self):
+        assert CliAdapter("a").direction == InterfaceDirection.BACKEND
+
+    @pytest.mark.parametrize("d", [InterfaceDirection.FRONTEND, InterfaceDirection.BIDIRECTIONAL, "frontend", "bidirectional"])
+    def test_non_backend_rejected(self, d):
+        with pytest.raises(ValueError, match="^CliAdapter supports BACKEND only$"):
+            CliAdapter("fe", direction=d)
