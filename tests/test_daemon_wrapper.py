@@ -212,9 +212,14 @@ class TestDefaultLifecycle:
         assert w.lifecycle is None
 
     @pytest.mark.parametrize("kw", [{"health_interval": 0}, {"unhealthy_threshold": 0}])
-    def test_invalid_params(self, kw):
-        with pytest.raises(ValueError):
-            DaemonWrapper(daemon_cmd=[], backend=FakeAdapter("b"), frontends=[], manage_daemon=False, **kw)
+    def test_invalid_params(self, kw, caplog):
+        """spec 5.2.18 (F17): bad values warn and use the defaults (5.0, 3)."""
+        import logging
+        with caplog.at_level(logging.WARNING, logger="hearthphoenix"):
+            w = DaemonWrapper(daemon_cmd=[], backend=FakeAdapter("b"), frontends=[],
+                              manage_daemon=False, **kw)
+        assert (w.health_interval, w.unhealthy_threshold) == (5.0, 3)
+        assert any(next(iter(kw)) in r.getMessage() for r in caplog.records)
 
 
 class TestBackendHealthState:

@@ -7,6 +7,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from ..defaults import number_setting
 from ..health import CrashLoopDetector, HealthResult, HealthStatus
 from ..lifecycle import WorkerLifecycle
 from .interface_registry import InterfaceRegistry
@@ -55,12 +56,13 @@ class DaemonWrapper:
         health_interval: float = 5.0,
         unhealthy_threshold: int = 3,
     ) -> None:
-        if health_interval <= 0:
-            raise ValueError(f"health_interval must be > 0, got {health_interval!r}")
-        if unhealthy_threshold < 1:
-            raise ValueError(
-                f"unhealthy_threshold must be >= 1, got {unhealthy_threshold!r}"
-            )
+        # spec 5.2.18 (F17): an unusable setting warns once and uses its default.
+        health_interval = number_setting("DaemonWrapper health_interval",
+                                         health_interval, 5.0, minimum=0.0,
+                                         allow_equal=False)
+        unhealthy_threshold = number_setting("DaemonWrapper unhealthy_threshold",
+                                             unhealthy_threshold, 3, integer=True,
+                                             minimum=1)
         self.daemon_cmd = daemon_cmd
         self.manage_daemon = manage_daemon
         if manage_daemon and lifecycle is None:

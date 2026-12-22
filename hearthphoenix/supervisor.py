@@ -265,16 +265,43 @@ class Supervisor(Contract):
         Returns ``{"success", "action", "state", "health"}`` where ``action`` is
         one of ``commit``, ``rollback``, ``rollback-failed-recovered`` or
         ``rollback-failed`` and ``state`` is the actual state after the call.
-        Raises ``ValueError`` if the supervisor has no ``worker_path``.
+
+        Without a ``worker_path`` it is derived from ``worker_cmd`` (the first
+        argument after the interpreter naming an existing file or directory)
+        with one WARNING (spec 5.2.18); ``ValueError`` only when nothing can
+        be derived.
         """
         with self._op_lock:
             if self.worker_path is None:
-                raise ValueError("update() requires worker_path")
+                self._adopt_derived_worker_path()
             self._write_intent(source_path)
             try:
                 return self._update_locked(source_path)
             finally:
                 self._clear_intent()
+
+    def _derive_worker_path(self) -> Path | None:
+        """First argument of worker_cmd after the interpreter that names an
+        existing file or directory, as an absolute path; None if there is none."""
+        for arg in list(self.worker_cmd)[1:]:
+            if isinstance(arg, (str, os.PathLike)) and str(arg) and Path(arg).exists():
+                return Path(arg).absolute()
+        return None
+
+    def _adopt_derived_worker_path(self) -> None:
+        """Set worker_path from worker_cmd (spec 5.2.18) or raise ValueError.
+
+        The current code is snapshotted and promoted as the safe version when
+        none exists yet, as start() does, so a failed update can roll back.
+        """
+        derived = self._derive_worker_path()
+        if derived is None:
+            raise ValueError("update() requires worker_path")
+        logger.warning("Supervisor worker_path is not set; using %s (from worker_cmd)",
+                       derived)
+        self.worker_path = derived
+        if self.snapshots.get_safe_path() is None:
+            self.snapshots.promote(self.snapshots.snapshot(derived, label="auto-derived"))
 
     INTENT_NAME = "update.intent"
 

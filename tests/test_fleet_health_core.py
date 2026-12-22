@@ -48,13 +48,19 @@ def fleet(tmp_path):
     return FleetManager(tmp_path / "fleet")
 
 
-def test_constructor_defaults_and_validation(fleet):
+def test_constructor_defaults_and_validation(fleet, caplog):
     loop = FleetHealthLoop(fleet)
     assert (loop.interval, loop.unhealthy_threshold, loop.grace,
             loop.crash_threshold, loop.crash_window) == (10.0, 3, 30.0, 3, 600.0)
-    for bad in (0, -5, "1", True):
-        with pytest.raises(ValueError):
-            FleetHealthLoop(fleet, interval=bad)
+    # spec 5.2.18 (F17): an unusable interval warns and uses 10.0 instead of
+    # raising; a numeric string is usable.
+    import logging
+    for bad in (0, -5, "x", True):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="hearthphoenix"):
+            assert FleetHealthLoop(fleet, interval=bad).interval == 10.0
+        assert any(repr(bad) in r.getMessage() for r in caplog.records)
+    assert FleetHealthLoop(fleet, interval="1").interval == 1.0
 
 
 def test_default_pid_probe_dead_daemon_is_unhealthy(fleet):
@@ -91,8 +97,10 @@ def test_register_accepts_healthcheck_instance(fleet):
     loop = FleetHealthLoop(fleet)
     loop.register("a", Ok())
     assert loop.tick()["a"]["status"] == "healthy"
-    with pytest.raises(ValueError):
-        loop.register("a", 42)
+    # spec 5.2.18 (F17): an unusable check is ignored with a warning; the
+    # registered one stays.
+    loop.register("a", 42)
+    assert loop.tick()["a"]["status"] == "healthy"
 
 
 def test_reenumeration_and_meta_edit_take_effect_next_tick(fleet, tmp_path):

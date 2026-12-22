@@ -471,3 +471,117 @@ def test_supervisor_pipe_transport_under_bootstrap_runs(tmp_path, caplog):
             BootstrapHandle.attach(rd).shutdown(timeout=15)
         except Exception:
             pass
+
+
+# -- Supervisor.update() without worker_path ----------------------------------
+
+
+def _ops_supervisor(tmp_path, worker_cmd, healthy=None):
+    from hearthphoenix.snapshot import SnapshotManager
+    from hearthphoenix.supervisor import Supervisor
+    from tests.test_supervisor_ops import FakeLifecycle, FakeTransport
+    ref: list = []
+    lc = FakeLifecycle(ref, healthy)
+    snaps = SnapshotManager(tmp_path / "snaps")
+    sup = Supervisor(FakeTransport(ref), snaps, lc, worker_cmd=worker_cmd,
+                     cooldown_seconds=0.0)
+    ref.append(sup)
+    return sup, lc
+
+
+def test_update_derives_worker_path_and_commits(tmp_path, caplog):
+    worker = tmp_path / "worker.py"
+    worker.write_text("x = 1\n")
+    new = tmp_path / "v2.py"
+    new.write_text("x = 2\n")
+    sup, lc = _ops_supervisor(tmp_path, [sys.executable, "-u", str(worker)], [True])
+    sup.start()
+    try:
+        with caplog.at_level(logging.WARNING):
+            r = sup.update(new)
+        assert r["action"] == "commit" and sup.worker_path == worker.absolute()
+        assert worker.read_text() == "x = 2\n"
+        one_warning(caplog, "worker_path", str(worker.absolute()))
+    finally:
+        sup.stop()
+
+
+def test_update_derived_worker_path_can_roll_back(tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text("x = 1\n")
+    new = tmp_path / "v2.py"
+    new.write_text("x = 2\n")
+    sup, lc = _ops_supervisor(tmp_path, [sys.executable, str(worker)], [False, True])
+    sup.start()
+    try:
+        r = sup.update(new)
+        assert r["action"] == "rollback" and r["state"] == "running"
+    finally:
+        sup.stop()
+
+
+def test_update_nothing_derivable_still_raises(tmp_path):
+    """Kept hard error (spec 5.2.18): no worker path can be derived."""
+    sup, lc = _ops_supervisor(tmp_path, ["fake", "--no-such-file"])
+    sup.start()
+    try:
+        with pytest.raises(ValueError, match="requires worker_path"):
+            sup.update(tmp_path)
+    finally:
+        sup.stop()
+
+
+# -- FleetHealthLoop settings -------------------------------------------------
+
+
+@pytest.mark.parametrize("kw,attr,value,needle", [
+    ({"interval": 0}, "interval", 10.0, "interval=0"),
+    ({"interval": "soon"}, "interval", 10.0, "interval='soon'"),
+    ({"unhealthy_threshold": 0}, "unhealthy_threshold", 3, "unhealthy_threshold=0"),
+    ({"grace": "x"}, "grace", 30.0, "grace='x'"),
+    ({"crash_window": -1}, "crash_window", 600.0, "crash_window=-1"),
+])
+def test_fleet_health_loop_bad_settings(tmp_path, caplog, kw, attr, value, needle):
+    from hearthphoenix.fleet import FleetManager
+    from hearthphoenix.fleet_health import FleetHealthLoop
+    fleet = FleetManager(tmp_path / "root")
+    with caplog.at_level(logging.WARNING):
+        loop = FleetHealthLoop(fleet, **kw)
+    assert getattr(loop, attr) == value
+    one_warning(caplog, needle, repr(value))
+    assert loop.tick() == {}  # the loop runs with the default
+
+
+def test_fleet_health_loop_register_unusable_check(tmp_path, caplog):
+    from hearthphoenix.fleet import FleetManager
+    from hearthphoenix.fleet_health import FleetHealthLoop
+    fleet = FleetManager(tmp_path / "root")
+    (tmp_path / "root" / "a").mkdir()
+    loop = FleetHealthLoop(fleet)
+    with caplog.at_level(logging.WARNING):
+        loop.register("a", 42)
+    one_warning(caplog, "register('a')", "42")
+    assert loop.observe("a").source == "default"
+
+
+# -- DaemonWrapper settings ---------------------------------------------------
+
+
+@pytest.mark.parametrize("kw,attr,value", [
+    ({"health_interval": 0}, "health_interval", 5.0),
+    ({"health_interval": "fast"}, "health_interval", 5.0),
+    ({"unhealthy_threshold": 0}, "unhealthy_threshold", 3),
+])
+def test_daemon_wrapper_bad_settings(caplog, kw, attr, value):
+    from hearthphoenix.wrappers import DaemonWrapper
+    from tests.test_daemon_wrapper import FakeAdapter
+    with caplog.at_level(logging.WARNING):
+        w = DaemonWrapper(daemon_cmd=[], backend=FakeAdapter("b"), frontends=[],
+                          manage_daemon=False, **kw)
+    assert getattr(w, attr) == value
+    one_warning(caplog, f"{next(iter(kw))}={kw[next(iter(kw))]!r}", repr(value))
+    w.start()
+    try:
+        assert w.state == "running"
+    finally:
+        w.stop()
