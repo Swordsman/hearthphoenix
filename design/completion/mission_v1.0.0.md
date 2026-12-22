@@ -60,6 +60,8 @@ It runs alongside existing tooling rather than replacing it. A fleet root can it
 - Every layer derives decisions from observed current state, never from cached assumptions, and every command that could act on the wrong incarnation carries a generation guard.
 - A bootstrap has at most one daemon process tree at any time; stopping or cycling a daemon leaves no survivor from its process group.
 - A generation number for a service never goes backward.
+- No runtime step waits on a human. Every recovery decision is made ahead of time: failures are classified from what is observable, a failing action is never repeated indefinitely but escalated to a different one, every recovery step is checkpointed and reversible, and events are emitted for watchers without depending on them.
+- A missing or unset setting never blocks: the code picks a sensible default, warns naming the setting and the value, and proceeds; it raises only where proceeding would do damage.
 - A supervised update either commits a healthy new version or leaves the safe version running (or reports, without hiding it, that it could not); every update result carries a health result object.
 - No test, example or command leaves a stray process running after it finishes, including when it fails.
 - Each JSON state file has exactly one writing component and is written atomically; every reader treats a missing or corrupt file as absent, never as a crash.

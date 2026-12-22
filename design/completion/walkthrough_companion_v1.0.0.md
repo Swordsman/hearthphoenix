@@ -191,6 +191,22 @@ Each node carries `:corresponds-to` (the spec section it mirrors) and `:validate
   :validates "validates rule 5.2.16 is explained consistently with spec 5.2.16"
   :tags   (safety durable))
 
+(node 5.2.17
+  :cat    mechanism
+  :term   plain-recovery-ladder
+  :gloss  "bounds failure-response via recovery-rungs for no-human-assumed"
+  :corresponds-to 5.2.17
+  :validates "validates rule 5.2.17 is explained consistently with spec 5.2.17"
+  :tags   (safety durable))
+
+(node 5.2.18
+  :cat    mechanism
+  :term   plain-defaults-never-block
+  :gloss  "provides missing-setting via warn-and-default for no-human-assumed"
+  :corresponds-to 5.2.18
+  :validates "validates rule 5.2.18 is explained consistently with spec 5.2.18"
+  :tags   (safety))
+
 (node 6
   :cat    component
   :term   plain-worker-stream
@@ -587,6 +603,8 @@ Edge lists, read as: row depends on the listed nodes. `●` structural (the defa
 ;; 5.2.14 ← 5.2
 ;; 5.2.15 ← 5.2, 5.2.2
 ;; 5.2.16 ← 5.2
+;; 5.2.17 ← 5.2, 5.2.2, 5.2.15, 5.2.16
+;; 5.2.18 ← 5.2
 
 ;; section 6 edges
 ;; 6 ← 4
@@ -652,7 +670,7 @@ Edge lists, read as: row depends on the listed nodes. `●` structural (the defa
 ;; 15.1 ← 15
 
 ;; section 16 edges
-;; 16 ← 3, 5.2, 6, 6.2, 6.3, 7, 8, 9, 10.1, 11, 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.2.13, 5.2.14, 5.2.15, 5.2.16, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 9.1, 9.2, 9.3, 9.4
+;; 16 ← 3, 5.2, 6, 6.2, 6.3, 7, 8, 9, 10.1, 11, 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.2.13, 5.2.14, 5.2.15, 5.2.16, 5.2.17, 5.2.18, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 9.1, 9.2, 9.3, 9.4
 
 ;; section 17 edges
 ;; 17 ← 16, 15.1

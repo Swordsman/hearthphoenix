@@ -177,6 +177,37 @@
     "independent verifier re-ran each task"
    ],
    "chunk_id": "X"
+  },
+  {
+   "id": "R",
+   "name": "Recovery ladder",
+   "purpose": "Implement spec_v1.0.0 sections 5.2.17 and 5.2.18.",
+   "inputs": [
+    "spec_v1.0.0 5.2.17",
+    "spec_v1.0.0 5.2.18"
+   ],
+   "outputs": [
+    "hearthphoenix/recovery.py",
+    "tests/test_recovery.py",
+    "hearthphoenix/bootstrap.py (death records, backoff)",
+    "hearthphoenix/bootstrap_handle.py (launch reprobe_interval)",
+    "tests/test_bootstrap_reprobe.py",
+    "hearthphoenix/fleet_health.py (policy)",
+    "hearthphoenix/fleet.py (launch history, health_all, status mapping)",
+    "tests/test_fleet_recovery.py",
+    "tests/integration/test_fleet_recovery.py",
+    "hearthphoenix/supervisor.py (monitor, status, kwargs)",
+    "hearthphoenix/snapshot.py (promoted_at)",
+    "tests/test_supervisor_recovery.py",
+    "tests/integration/test_supervisor_recovery.py",
+    "hearthphoenix/** (F17 sites only)",
+    "tests/test_defaults_sweep.py"
+   ],
+   "success_criteria": [
+    "every rung and the re-arm path have direct passing tests",
+    "independent verifier re-ran each task"
+   ],
+   "chunk_id": "recovery"
   }
  ],
  "chunks": [
@@ -682,6 +713,29 @@
    "quality_metric_status": "override",
    "readiness_gate": "all boundary contracts consumed by this chunk frozen; upstream chunks verified by an independent verifier",
    "boundary_contracts_frozen": true
+  },
+  {
+   "id": "recovery",
+   "name": "Recovery ladder and defaults",
+   "description": "F16/F17 (5 tasks).",
+   "queue_ids": [
+    "R"
+   ],
+   "task_ids": [
+    "R.recovery.engine",
+    "R.bootstrap.cause-reprobe",
+    "R.recovery.fleet",
+    "R.recovery.supervisor",
+    "X.defaults.sweep"
+   ],
+   "boundary_contracts": [
+    "contract:R.recovery.engine->R.recovery.fleet",
+    "contract:R.recovery.engine->R.recovery.supervisor",
+    "contract:R.bootstrap.cause-reprobe->R.recovery.fleet",
+    "contract:R.recovery.fleet->X.defaults.sweep",
+    "contract:R.recovery.supervisor->X.defaults.sweep",
+    "contract:X.defaults.sweep->X.package.release"
+   ]
   }
  ],
  "contracts": [
@@ -6027,6 +6081,399 @@
    "scope": "internal",
    "maturity": "provisional",
    "blocking": false
+  },
+  {
+   "id": "contract:R.recovery.engine->R.recovery.fleet",
+   "name": "Recovery ladder engine",
+   "type": "behavioral",
+   "type_signature": {
+    "output": "hearthphoenix/recovery.py: FailureClass, Failure, classify(f, policy), RecoveryPolicy.from_config(cfg, *, source) (never raises), Ladder(policy, state=None) with on_failure(f, available) -> Decision(action, rung, attempt, failure_class, events), on_stable(uptime), on_change(), reprobe_due(now), state(); emit(events, *, events_path, policy, service, cwd), exactly as spec 5.2.17",
+    "input": "R.recovery.fleet builds on this exactly as stated, without inspecting the provider's internals"
+   },
+   "invariants": [
+    "classify follows the rule order in 5.2.17",
+    "the ladder never moves down on a failure; only on_stable or on_change reset it",
+    "NOT_FOUND and POST_CHANGE enter at rollback; others at restart",
+    "unavailable or exhausted rungs are skipped with a rung_skipped event",
+    "quarantine is always reachable and always last",
+    "state() round-trips through Ladder(policy, state)",
+    "from_config never raises; each bad key logs one WARNING naming key and value used",
+    "emit never raises; a hook that cannot start logs a WARNING"
+   ],
+   "side_effects": [],
+   "fixtures": [
+    {
+     "label": "exit-127-enters-rollback",
+     "input": {
+      "failure": {
+       "exit_code": 127,
+       "uptime": 0.01,
+       "alive": false,
+       "since_change": null
+      },
+      "available": "all"
+     },
+     "expected_output": {
+      "failure_class": "not_found",
+      "rung": "rollback",
+      "action": "rollback"
+     }
+    },
+    {
+     "label": "three-quick-deaths-escalate",
+     "input": {
+      "failures": "4 x {exit_code:1, uptime:2.0, alive:false, since_change:null}",
+      "available": "all"
+     },
+     "expected_output": {
+      "rungs": [
+       "restart",
+       "restart",
+       "restart",
+       "rollback"
+      ],
+      "events_include": "escalate"
+     }
+    },
+    {
+     "label": "no-checkpoint-skips-to-clean-then-quarantine",
+     "input": {
+      "failure": {
+       "exit_code": 127
+      },
+      "available": "rollback,older,clean -> false"
+     },
+     "expected_output": {
+      "rung": "quarantine",
+      "events_include": [
+       "rung_skipped",
+       "quarantine"
+      ]
+     }
+    },
+    {
+     "label": "bad-config-warns-and-defaults",
+     "input": {
+      "config": {
+       "restart_tries": -1,
+       "ladder": [
+        "restart",
+        "bogus"
+       ],
+       "zzz": 1
+      }
+     },
+     "expected_output": {
+      "restart_tries": 3,
+      "ladder": [
+       "restart",
+       "quarantine"
+      ],
+      "warnings": 3,
+      "raises": false
+     }
+    }
+   ],
+   "verification_strategy": "test_assertion",
+   "notes": "Added 2026-12-22 for F16/F17 (owner decision).",
+   "maturity": "frozen",
+   "scope": "boundary"
+  },
+  {
+   "id": "contract:R.recovery.engine->R.recovery.supervisor",
+   "name": "Recovery ladder engine",
+   "type": "behavioral",
+   "type_signature": {
+    "output": "hearthphoenix/recovery.py: FailureClass, Failure, classify(f, policy), RecoveryPolicy.from_config(cfg, *, source) (never raises), Ladder(policy, state=None) with on_failure(f, available) -> Decision(action, rung, attempt, failure_class, events), on_stable(uptime), on_change(), reprobe_due(now), state(); emit(events, *, events_path, policy, service, cwd), exactly as spec 5.2.17",
+    "input": "R.recovery.supervisor builds on this exactly as stated, without inspecting the provider's internals"
+   },
+   "invariants": [
+    "classify follows the rule order in 5.2.17",
+    "the ladder never moves down on a failure; only on_stable or on_change reset it",
+    "NOT_FOUND and POST_CHANGE enter at rollback; others at restart",
+    "unavailable or exhausted rungs are skipped with a rung_skipped event",
+    "quarantine is always reachable and always last",
+    "state() round-trips through Ladder(policy, state)",
+    "from_config never raises; each bad key logs one WARNING naming key and value used",
+    "emit never raises; a hook that cannot start logs a WARNING"
+   ],
+   "side_effects": [],
+   "fixtures": [
+    {
+     "label": "exit-127-enters-rollback",
+     "input": {
+      "failure": {
+       "exit_code": 127,
+       "uptime": 0.01,
+       "alive": false,
+       "since_change": null
+      },
+      "available": "all"
+     },
+     "expected_output": {
+      "failure_class": "not_found",
+      "rung": "rollback",
+      "action": "rollback"
+     }
+    },
+    {
+     "label": "three-quick-deaths-escalate",
+     "input": {
+      "failures": "4 x {exit_code:1, uptime:2.0, alive:false, since_change:null}",
+      "available": "all"
+     },
+     "expected_output": {
+      "rungs": [
+       "restart",
+       "restart",
+       "restart",
+       "rollback"
+      ],
+      "events_include": "escalate"
+     }
+    },
+    {
+     "label": "no-checkpoint-skips-to-clean-then-quarantine",
+     "input": {
+      "failure": {
+       "exit_code": 127
+      },
+      "available": "rollback,older,clean -> false"
+     },
+     "expected_output": {
+      "rung": "quarantine",
+      "events_include": [
+       "rung_skipped",
+       "quarantine"
+      ]
+     }
+    },
+    {
+     "label": "bad-config-warns-and-defaults",
+     "input": {
+      "config": {
+       "restart_tries": -1,
+       "ladder": [
+        "restart",
+        "bogus"
+       ],
+       "zzz": 1
+      }
+     },
+     "expected_output": {
+      "restart_tries": 3,
+      "ladder": [
+       "restart",
+       "quarantine"
+      ],
+      "warnings": 3,
+      "raises": false
+     }
+    }
+   ],
+   "verification_strategy": "test_assertion",
+   "notes": "Added 2026-12-22 for F16/F17 (owner decision).",
+   "maturity": "frozen",
+   "scope": "boundary"
+  },
+  {
+   "id": "contract:R.bootstrap.cause-reprobe->R.recovery.fleet",
+   "name": "Death cause and long-interval reprobe",
+   "type": "behavioral",
+   "type_signature": {
+    "output": "bootstrap state.json last_exit.cause in {died, commanded}; after 10 consecutive quick deaths or 3 consecutive exit 126/127 the backoff delay becomes --reprobe-interval (default 600.0) until a run survives quick_death; logged to bootstrap.log",
+    "input": "R.recovery.fleet builds on this exactly as stated, without inspecting the provider's internals"
+   },
+   "invariants": [
+    "a death caused by a FIFO command or SIGTERM is recorded commanded; every other death died",
+    "the reprobe interval applies only after the stated counts and resets after a run survives quick_death"
+   ],
+   "side_effects": [],
+   "fixtures": [
+    {
+     "label": "restart-is-commanded",
+     "input": {
+      "fifo": {
+       "cmd": "restart"
+      }
+     },
+     "expected_output": {
+      "last_exit.cause": "commanded"
+     }
+    },
+    {
+     "label": "crash-is-died",
+     "input": {
+      "daemon": "exit 3 after 0.1 s"
+     },
+     "expected_output": {
+      "last_exit.cause": "died"
+     }
+    },
+    {
+     "label": "exit-127-thrice-long-interval",
+     "input": {
+      "argv": [
+       "/nonexistent"
+      ],
+      "reprobe_interval": 5.0
+     },
+     "expected_output": {
+      "status": "backoff",
+      "respawn_at_minus_now_ge": 4.0,
+      "after_deaths": 3
+     }
+    }
+   ],
+   "verification_strategy": "test_assertion",
+   "notes": "Added 2026-12-22 for F16/F17 (owner decision).",
+   "maturity": "frozen",
+   "scope": "boundary"
+  },
+  {
+   "id": "contract:R.recovery.fleet->X.defaults.sweep",
+   "name": "Fleet recovery ladder",
+   "type": "behavioral",
+   "type_signature": {
+    "output": "FleetHealthLoop runs the F16 ladder for auto-mode services: meta.history.json checkpoints (max 5) written by FleetManager.launch on record change, rollback/older relaunch via the resurrection path, clean via clean_cmd + fresh bootstrap, quarantine via CAS FIFO stop with reprobe spawn; health.json status gains quarantined and a recovery object; recovery.json and events.jsonl per service; only last_exit.cause == died counts",
+    "input": "X.defaults.sweep builds on this exactly as stated, without inspecting the provider's internals"
+   },
+   "invariants": [
+    "no fleet path waits on an operator",
+    "every rung step is recorded in events.jsonl and reversible via meta.history.json"
+   ],
+   "side_effects": [],
+   "fixtures": [
+    {
+     "label": "post-change-rolls-back",
+     "input": {
+      "launch": "good cmd, then relaunch with failing cmd"
+     },
+     "expected_output": {
+      "meta.daemon_cmd": "good cmd",
+      "events_include": "escalate"
+     }
+    },
+    {
+     "label": "quarantine-then-rearm",
+     "input": {
+      "service": "always fails, no history",
+      "change": "relaunch with good cmd"
+     },
+     "expected_output": {
+      "health.status": [
+       "quarantined",
+       "healthy"
+      ],
+      "events_include": [
+       "quarantine",
+       "rearm"
+      ]
+     }
+    }
+   ],
+   "verification_strategy": "test_assertion",
+   "notes": "Added 2026-12-22 for F16/F17 (owner decision).",
+   "maturity": "frozen",
+   "scope": "boundary"
+  },
+  {
+   "id": "contract:R.recovery.supervisor->X.defaults.sweep",
+   "name": "Supervisor recovery ladder",
+   "type": "behavioral",
+   "type_signature": {
+    "output": "Supervisor monitor runs the F16 ladder: restart, rollback (safe snapshot), older (once-promoted snapshots via promoted_at), clean (clean_paths contents), quarantine (state quarantined, reprobe with safe snapshot); recovery kwarg; status()['recovery']; recovery.json and events.jsonl in snapshot_dir; unrecoverable never emitted; update() commit calls on_change",
+    "input": "X.defaults.sweep builds on this exactly as stated, without inspecting the provider's internals"
+   },
+   "invariants": [
+    "state unrecoverable is never set",
+    "older never restores the current safe snapshot again"
+   ],
+   "side_effects": [],
+   "fixtures": [
+    {
+     "label": "bad-v2-older-v1",
+     "input": {
+      "promoted": [
+       "v1",
+       "v2"
+      ],
+      "v2": "dies after 1 s"
+     },
+     "expected_output": {
+      "running": "v1",
+      "events_include": [
+       "escalate",
+       "recovered"
+      ]
+     }
+    },
+    {
+     "label": "all-bad-quarantine-reprobe",
+     "input": {
+      "every snapshot": "dies"
+     },
+     "expected_output": {
+      "state": "quarantined",
+      "worker_running": false,
+      "reprobe_after": "reprobe_interval"
+     }
+    }
+   ],
+   "verification_strategy": "test_assertion",
+   "notes": "Added 2026-12-22 for F16/F17 (owner decision).",
+   "maturity": "frozen",
+   "scope": "boundary"
+  },
+  {
+   "id": "contract:X.defaults.sweep->X.package.release",
+   "name": "Missing settings never block",
+   "type": "behavioral",
+   "type_signature": {
+    "output": "every F17 site converted: default chosen from context, one WARNING naming setting and value, no raise; hard errors kept only for the listed damage cases",
+    "input": "X.package.release builds on this exactly as stated, without inspecting the provider's internals"
+   },
+   "invariants": [
+    "no listed site raises for a missing setting"
+   ],
+   "side_effects": [],
+   "fixtures": [
+    {
+     "label": "bootstrap-without-paths",
+     "input": {
+      "argv": [
+       "python",
+       "-m",
+       "hearthphoenix.bootstrap",
+       "--",
+       "sleep",
+       "60"
+      ]
+     },
+     "expected_output": {
+      "runs": true,
+      "stderr_warning_names": [
+       "--fifo",
+       "--state"
+      ]
+     }
+    },
+    {
+     "label": "cli-adapter-frontend",
+     "input": {
+      "CliAdapter(direction='frontend')": true
+     },
+     "expected_output": {
+      "direction": "backend",
+      "warning": true,
+      "raises": false
+     }
+    }
+   ],
+   "verification_strategy": "test_assertion",
+   "notes": "Added 2026-12-22 for F16/F17 (owner decision).",
+   "maturity": "frozen",
+   "scope": "boundary"
   }
  ],
  "tasks": [
@@ -7072,7 +7519,8 @@
     "mech.lifecycle.adoption",
     "xlate.io.enforcement",
     "W.app.lifecycle",
-    "svc.herd.server"
+    "svc.herd.server",
+    "X.defaults.sweep"
    ],
    "estimated_effort": {
     "relative_size": "M",
@@ -7119,7 +7567,7 @@
    "subsystem": "docs",
    "component": "reconcile",
    "name": "Documentation describes the code as it is",
-   "description": "Spec 10.2: rewrite every stale statement found by the recon and every docs row of the 16 decision log, including C3/C4 docs decisions, S7 state names, and the fleet 4.1 logging-location change; add tests/test_docs_examples.py executing runnable blocks.",
+   "description": "Spec 10.2: rewrite every stale statement found by the recon and every docs row of the 16 decision log, including C3/C4 docs decisions, S7 state names, and the fleet 4.1 logging-location change; add tests/test_docs_examples.py executing runnable blocks. Also document F16 (recovery ladder, events.jsonl, on_degraded hook, recovery config keys) and F17 (defaults rule) in README and docs.",
    "inputs": [
     "spec_v1.0.0 section 10.2",
     "spec_v1.0.0 section 9.3",
@@ -7154,7 +7602,10 @@
     "X.examples.all",
     "X.package.release",
     "valid.integration.invariants",
-    "valid.selfrestart.e2e"
+    "valid.selfrestart.e2e",
+    "R.recovery.fleet",
+    "R.recovery.supervisor",
+    "X.defaults.sweep"
    ],
    "estimated_effort": {
     "relative_size": "L",
@@ -8197,7 +8648,7 @@
      "4.5"
     ],
     "prior_task": "svc.health.policy",
-    "notes": ""
+    "notes": " F14 c/d superseded by F16 (R.recovery.fleet)."
    }
   },
   {
@@ -8974,6 +9425,302 @@
     "prior_task": null,
     "notes": ""
    }
+  },
+  {
+   "id": "R.recovery.engine",
+   "queue_id": "R",
+   "subsystem": "recovery",
+   "component": "engine",
+   "name": "Recovery ladder engine (pure logic, events, hook)",
+   "description": "Implement hearthphoenix/recovery.py exactly as spec 5.2.17 Engine: FailureClass, Failure, classify, RecoveryPolicy.from_config, Ladder state machine with persistence round-trip, reprobe scheduling, emit() with events.jsonl (last 1000 lines), logging, and the detached on_degraded hook. No host integration.",
+   "inputs": [
+    "spec_v1.0.0 section 5.2.17",
+    "spec_v1.0.0 section 12",
+    "spec_v1.0.0 section 13"
+   ],
+   "input_artifacts": [],
+   "outputs": [
+    "Recovery ladder engine (pure logic, events, hook)"
+   ],
+   "output_artifacts": [
+    "hearthphoenix/recovery.py",
+    "tests/test_recovery.py"
+   ],
+   "dependencies": [
+    "T.infra.leak-guard"
+   ],
+   "estimated_effort": {
+    "relative_size": "M",
+    "token_estimate": 3000,
+    "notes": "implementation plus its tests"
+   },
+   "acceptance_criteria": [
+    "every classify rule has a direct test, in order",
+    "entry rung by class, escalation, skip of unavailable and exhausted rungs, quarantine always last: direct tests",
+    "on_stable and on_change reset with recovered/rearm events",
+    "state() round-trip and resume on the same rung",
+    "from_config never raises; one WARNING per bad key naming the value used",
+    "emit writes JSON lines capped at 1000, logs at the stated levels, starts the hook detached with HP_EVENT and never raises when it cannot start",
+    "no stray process from hook tests (leak guard)"
+   ],
+   "metadata": {
+    "requires_human_input": false,
+    "can_run_in_parallel": true,
+    "blocked_by_external_dependency": false,
+    "chunk_id": "recovery",
+    "contracts": {
+     "provides": [
+      "contract:R.recovery.engine->R.recovery.fleet",
+      "contract:R.recovery.engine->R.recovery.supervisor"
+     ],
+     "requires": []
+    },
+    "mode": "validated",
+    "spec_refs": [
+     "5.2.17",
+     "12",
+     "13"
+    ],
+    "fleet_refs": [],
+    "prior_task": null,
+    "notes": "Added 2026-12-22 (owner decision: no human assumed)."
+   }
+  },
+  {
+   "id": "R.bootstrap.cause-reprobe",
+   "queue_id": "R",
+   "subsystem": "recovery",
+   "component": "bootstrap",
+   "name": "Bootstrap death cause and long-interval reprobe",
+   "description": "Amend the bootstrap per spec 5.2.17: last_exit.cause (died|commanded) on every death record; after 10 consecutive quick deaths or 3 consecutive exit 126/127 the backoff delay becomes --reprobe-interval (default 600.0, also accepted by BootstrapHandle.launch(reprobe_interval=None) and forwarded only when set) until a run survives the quick-death threshold; log the switch to bootstrap.log. Update readers that count crashes (fleet_health) only if they break; the fleet ladder task does the full reader change.",
+   "inputs": [
+    "spec_v1.0.0 section 5.2.1",
+    "spec_v1.0.0 section 5.2.2",
+    "spec_v1.0.0 section 5.2.17"
+   ],
+   "input_artifacts": [],
+   "outputs": [
+    "Bootstrap death cause and long-interval reprobe"
+   ],
+   "output_artifacts": [
+    "hearthphoenix/bootstrap.py (death records, backoff)",
+    "hearthphoenix/bootstrap_handle.py (launch reprobe_interval)",
+    "tests/test_bootstrap_reprobe.py"
+   ],
+   "dependencies": [
+    "mech.bootstrap.backoff-exit"
+   ],
+   "estimated_effort": {
+    "relative_size": "M",
+    "token_estimate": 3000,
+    "notes": "implementation plus its tests"
+   },
+   "acceptance_criteria": [
+    "cause commanded for stop/restart/exit/spawn-kill/SIGTERM, died otherwise: direct tests",
+    "long interval after 10 quick deaths and after 3 exit 127, reset after a surviving run: direct tests with a short reprobe interval",
+    "existing bootstrap tests still pass"
+   ],
+   "metadata": {
+    "requires_human_input": false,
+    "can_run_in_parallel": true,
+    "blocked_by_external_dependency": false,
+    "chunk_id": "recovery",
+    "contracts": {
+     "provides": [
+      "contract:R.bootstrap.cause-reprobe->R.recovery.fleet"
+     ],
+     "requires": []
+    },
+    "mode": "validated",
+    "spec_refs": [
+     "5.2.1",
+     "5.2.2",
+     "5.2.17"
+    ],
+    "fleet_refs": [],
+    "prior_task": null,
+    "notes": "Added 2026-12-22 (owner decision: no human assumed)."
+   }
+  },
+  {
+   "id": "R.recovery.fleet",
+   "queue_id": "R",
+   "subsystem": "recovery",
+   "component": "fleet",
+   "name": "Fleet recovery ladder (replaces degraded-stop)",
+   "description": "Integrate the engine into FleetHealthLoop for auto-mode services per spec 5.2.17 Fleet host, replacing F14 (c)(d): checkpoints in meta.history.json (FleetManager.launch pushes the old record when the resurrection record changes, stores changed_at), rungs restart/rollback/older/clean/quarantine, reprobe, re-arm on deliberate change, health.json quarantined + recovery object, recovery.json + events.jsonl, policy from meta.json recovery over fleet.json recovery over defaults, count only last_exit.cause == died. Hold mode stays report-only. health_all and status views accept quarantined.",
+   "inputs": [
+    "spec_v1.0.0 section 5.2.15",
+    "spec_v1.0.0 section 5.2.17"
+   ],
+   "input_artifacts": [],
+   "outputs": [
+    "Fleet recovery ladder (replaces degraded-stop)"
+   ],
+   "output_artifacts": [
+    "hearthphoenix/fleet_health.py (policy)",
+    "hearthphoenix/fleet.py (launch history, health_all, status mapping)",
+    "tests/test_fleet_recovery.py",
+    "tests/integration/test_fleet_recovery.py"
+   ],
+   "dependencies": [
+    "R.recovery.engine",
+    "R.bootstrap.cause-reprobe",
+    "svc.fleet.shutdown-health-agg"
+   ],
+   "estimated_effort": {
+    "relative_size": "L",
+    "token_estimate": 3000,
+    "notes": "implementation plus its tests"
+   },
+   "acceptance_criteria": [
+    "every rung exercised on real bootstraps: restart, rollback to the previous launch record, older, clean (clean_cmd), quarantine with reprobe, re-arm by relaunch",
+    "operator restart never counted as a crash (cause commanded)",
+    "ladder state survives a loop restart",
+    "no path stops a service and waits for an operator",
+    "old F14 c/d tests replaced, not deleted silently: each replaced test is named in the report"
+   ],
+   "metadata": {
+    "requires_human_input": false,
+    "can_run_in_parallel": true,
+    "blocked_by_external_dependency": false,
+    "chunk_id": "recovery",
+    "contracts": {
+     "provides": [
+      "contract:R.recovery.fleet->X.defaults.sweep"
+     ],
+     "requires": [
+      "contract:R.recovery.engine->R.recovery.fleet",
+      "contract:R.bootstrap.cause-reprobe->R.recovery.fleet"
+     ]
+    },
+    "mode": "validated",
+    "spec_refs": [
+     "5.2.15",
+     "5.2.17"
+    ],
+    "fleet_refs": [],
+    "prior_task": null,
+    "notes": "Added 2026-12-22 (owner decision: no human assumed)."
+   }
+  },
+  {
+   "id": "R.recovery.supervisor",
+   "queue_id": "R",
+   "subsystem": "recovery",
+   "component": "supervisor",
+   "name": "Supervisor recovery ladder (replaces unrecoverable)",
+   "description": "Integrate the engine into the Supervisor monitor loop per spec 5.2.17 Supervisor host: rungs restart/rollback/older/clean/quarantine, promoted_at snapshot metadata, recovery kwarg (crash_threshold/crash_window mapped with DeprecationWarning), state quarantined instead of unrecoverable, reprobe with the safe snapshot, on_change after a committed update, status()['recovery'], recovery.json + events.jsonl in snapshot_dir; works for direct and BootstrapLifecycle workers (superseded incarnations are still not failures).",
+   "inputs": [
+    "spec_v1.0.0 section 5.2.16",
+    "spec_v1.0.0 section 5.2.17",
+    "spec_v1.0.0 section 7"
+   ],
+   "input_artifacts": [],
+   "outputs": [
+    "Supervisor recovery ladder (replaces unrecoverable)"
+   ],
+   "output_artifacts": [
+    "hearthphoenix/supervisor.py (monitor, status, kwargs)",
+    "hearthphoenix/snapshot.py (promoted_at)",
+    "tests/test_supervisor_recovery.py",
+    "tests/integration/test_supervisor_recovery.py"
+   ],
+   "dependencies": [
+    "R.recovery.engine"
+   ],
+   "estimated_effort": {
+    "relative_size": "L",
+    "token_estimate": 3000,
+    "notes": "implementation plus its tests"
+   },
+   "acceptance_criteria": [
+    "each rung exercised with real workers, including older restoring a once-promoted snapshot and quarantine reprobe then recovery",
+    "unrecoverable never set; existing tests that expected it are updated and named in the report",
+    "ladder resumes on the same rung after a supervisor restart",
+    "superseded incarnations still record no failure"
+   ],
+   "metadata": {
+    "requires_human_input": false,
+    "can_run_in_parallel": true,
+    "blocked_by_external_dependency": false,
+    "chunk_id": "recovery",
+    "contracts": {
+     "provides": [
+      "contract:R.recovery.supervisor->X.defaults.sweep"
+     ],
+     "requires": [
+      "contract:R.recovery.engine->R.recovery.supervisor"
+     ]
+    },
+    "mode": "validated",
+    "spec_refs": [
+     "5.2.16",
+     "5.2.17",
+     "7"
+    ],
+    "fleet_refs": [],
+    "prior_task": null,
+    "notes": "Added 2026-12-22 (owner decision: no human assumed)."
+   }
+  },
+  {
+   "id": "X.defaults.sweep",
+   "queue_id": "X",
+   "subsystem": "defaults",
+   "component": "defaults",
+   "name": "Missing settings never block (codebase sweep)",
+   "description": "Apply spec 5.2.18 F17 across hearthphoenix/: convert every decided site in its table, then grep the package for other raise/exit-on-missing-setting patterns (required=True, 'requires', 'must be set', ValueError on None config) and convert each under the rule unless it is a listed damage case. Report a table of every site found: file:line, before, after, or kept and why.",
+   "inputs": [
+    "spec_v1.0.0 section 5.2.18",
+    "spec_v1.0.0 section 13"
+   ],
+   "input_artifacts": [],
+   "outputs": [
+    "Missing settings never block (codebase sweep)"
+   ],
+   "output_artifacts": [
+    "hearthphoenix/** (F17 sites only)",
+    "tests/test_defaults_sweep.py"
+   ],
+   "dependencies": [
+    "R.recovery.fleet",
+    "R.recovery.supervisor",
+    "svc.cli.subcommands-fleet"
+   ],
+   "estimated_effort": {
+    "relative_size": "M",
+    "token_estimate": 3000,
+    "notes": "implementation plus its tests"
+   },
+   "acceptance_criteria": [
+    "each decided site has a direct test: no raise, one WARNING naming the setting and the value used, behavior works with the default",
+    "kept hard errors match the listed damage cases",
+    "report lists every site found"
+   ],
+   "metadata": {
+    "requires_human_input": false,
+    "can_run_in_parallel": true,
+    "blocked_by_external_dependency": false,
+    "chunk_id": "recovery",
+    "contracts": {
+     "provides": [
+      "contract:X.defaults.sweep->X.package.release"
+     ],
+     "requires": [
+      "contract:R.recovery.fleet->X.defaults.sweep",
+      "contract:R.recovery.supervisor->X.defaults.sweep"
+     ]
+    },
+    "mode": "validated",
+    "spec_refs": [
+     "5.2.18",
+     "13"
+    ],
+    "fleet_refs": [],
+    "prior_task": null,
+    "notes": "Added 2026-12-22 (owner decision: no human assumed)."
+   }
   }
  ],
  "edges": [
@@ -9564,14 +10311,74 @@
    "to": "mech.bootstrap.backoff-exit",
    "contract_id": "contract:mech.bootstrap.respawn-fifo-env->mech.bootstrap.backoff-exit",
    "reason": "mech.bootstrap.backoff-exit needs Hold/auto respawn + FIFO command x state matrix + env fixity"
+  },
+  {
+   "from": "R.recovery.engine",
+   "to": "R.recovery.fleet",
+   "contract_id": "contract:R.recovery.engine->R.recovery.fleet",
+   "reason": "R.recovery.fleet needs Recovery ladder engine"
+  },
+  {
+   "from": "R.recovery.engine",
+   "to": "R.recovery.supervisor",
+   "contract_id": "contract:R.recovery.engine->R.recovery.supervisor",
+   "reason": "R.recovery.supervisor needs Recovery ladder engine"
+  },
+  {
+   "from": "R.bootstrap.cause-reprobe",
+   "to": "R.recovery.fleet",
+   "contract_id": "contract:R.bootstrap.cause-reprobe->R.recovery.fleet",
+   "reason": "R.recovery.fleet needs Death cause and long-interval reprobe"
+  },
+  {
+   "from": "R.recovery.fleet",
+   "to": "X.defaults.sweep",
+   "contract_id": "contract:R.recovery.fleet->X.defaults.sweep",
+   "reason": "X.defaults.sweep needs Fleet recovery ladder"
+  },
+  {
+   "from": "R.recovery.supervisor",
+   "to": "X.defaults.sweep",
+   "contract_id": "contract:R.recovery.supervisor->X.defaults.sweep",
+   "reason": "X.defaults.sweep needs Supervisor recovery ladder"
+  },
+  {
+   "from": "X.defaults.sweep",
+   "to": "X.package.release",
+   "contract_id": "contract:X.defaults.sweep->X.package.release",
+   "reason": "X.package.release needs Missing settings never block"
+  },
+  {
+   "from": "svc.fleet.shutdown-health-agg",
+   "to": "R.recovery.fleet",
+   "contract_id": null,
+   "reason": "ordering: same files"
+  },
+  {
+   "from": "mech.bootstrap.backoff-exit",
+   "to": "R.bootstrap.cause-reprobe",
+   "contract_id": null,
+   "reason": "ordering: same files"
+  },
+  {
+   "from": "svc.cli.subcommands-fleet",
+   "to": "X.defaults.sweep",
+   "contract_id": null,
+   "reason": "ordering: same files"
+  },
+  {
+   "from": "X.defaults.sweep",
+   "to": "X.package.release",
+   "contract_id": "contract:X.defaults.sweep->X.package.release",
+   "reason": "packaging after the sweep"
   }
  ],
  "metadata": {
   "spec_commit": "602802a",
   "spec": "design/completion/spec_v1.0.0.md",
   "mission": "design/completion/mission_v1.0.0.md",
-  "total_tasks": 44,
-  "total_contracts": 98,
+  "total_tasks": 49,
+  "total_contracts": 104,
   "contracts_by_maturity": {
    "provisional": 36,
    "frozen": 62
@@ -10298,6 +11105,9 @@
    }
   ],
   "mode": "validated",
-  "notes": "Assembled from spec_v1.0.0 by the taskdagger orchestrator step."
+  "notes": "Assembled from spec_v1.0.0 by the taskdagger orchestrator step.",
+  "amendments": [
+   "2026-12-22: F16 recovery ladder and F17 defaults rule (owner decision); tasks R.* and X.defaults.sweep added"
+  ]
  }
 }

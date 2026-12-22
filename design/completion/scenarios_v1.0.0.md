@@ -44,7 +44,7 @@ Status: non-normative. Validates `mission_v1.0.0.md` and `spec_v1.0.0.md`; intro
 1. The bootstrap forks; the child's `execvp` fails and exits 127 at once. The bootstrap reaps it, measuring lifetime with `time.monotonic()` from spawn to reap: well under 10.0 s, so it is an unrequested quick death; `k` counts consecutive quick deaths including this one, so `k = 1` (§5.2 F1).
 2. Before scheduling anything it group-kills the dead daemon's process group (fleet §3.1), then writes `"status": "backoff"`, `"respawn_at": now + 1.0` (delay `min(0.5 * 2**1, 30.0)`), and `last_exit` with code 127 (§5.2 F0 schema).
 3. The bootstrap's `select` timeout becomes the time until `respawn_at`; it keeps reading the FIFO and handling signals during the wait (never `sleep`).
-4. At `respawn_at` it spawns again (generation +1); the child fails again; `k = 2`, delay 2.0 s; then 4, 8, 16, 30, 30, ... seconds.
+4. At `respawn_at` it spawns again (generation +1); the child fails again; `k = 2`, delay 2.0 s. After the third consecutive exit 127 the bootstrap stops shortening its patience: the next delay is the reprobe interval (600 s by default), logged once to `bootstrap.log`, so a hopeless command costs one attempt per ten minutes instead of one per 30 s (§5.2 F16). If a health loop watches the service, it classifies the failures as NOT_FOUND and enters the ladder at rollback: with a previous launch record in `meta.history.json` it relaunches that; without one it goes to quarantine and only retries once the executable resolves.
 5. `fleet status reports` maps `backoff` to `error` (§5.2 F1, fleet §6).
 6. You fix the command and send `spawn` with `"argv": ["/opt/reports/bin/run-reports"]` (§5.2 F2). `spawn` during backoff cancels the wait and spawns immediately; because this `spawn` actually starts a daemon, the new argv replaces `state.json` `argv` and is used for every later respawn. The daemon lives past 10 s; when it next dies unrequested, the death is not quick, so `k = 0` and the delay is 0.5 s.
 
@@ -163,3 +163,29 @@ Status: non-normative. Validates `mission_v1.0.0.md` and `spec_v1.0.0.md`; intro
 4. The failure turns a silent leak into a red build, enforcing the mission invariant "no test leaves a stray process".
 
 **Exercises.** §12.2, fleet §5 teardown rule, fleet §3.1 (process groups).
+
+
+## 12. Nobody is coming: a worker crash-loops at 3 a.m. after an update
+
+**Situation.** A supervised worker was updated to v7 at 02:58 and committed (it passed its health check). At 03:01 it starts dying a few seconds after each start because v7 leaks a file handle under real load. Nobody is awake.
+
+**Trace.**
+1. The monitor sees the worker die after 4 s of uptime, 3 minutes after the update; `since_change` is above the 120 s post-change window, so the failure classifies as QUICK_DEATH and enters the ladder at `restart` (§5.2 F16).
+2. Three restarts fail inside `stable_after`; the ladder escalates to `rollback`, emits `escalate`, appends to `events.jsonl`, logs a WARNING and starts the `on_degraded` hook if configured. The safe snapshot is v7 itself (it was promoted), so rollback restores v7 and it dies again.
+3. The ladder escalates to `older`: the newest once-promoted snapshot other than the current safe one is v6; it is restored and spawned. v6 runs healthy for 300 s, so `on_stable` resets the ladder and emits `recovered`. `recovery.json` shows the path taken; v7 is still in the snapshot store for whoever looks in the morning.
+4. Had v6 failed too, `older` would have tried v5 and v4 (`max_older = 3`), then `clean` (if `clean_paths` is set), then `quarantine`: no worker running, state `quarantined`, one trial with the safe snapshot every 600 s, re-armed immediately by the next `update()`.
+
+**Edges.** A supervisor restart mid-ladder resumes on the same rung from `recovery.json`. An operator restart in the middle is a deliberate change: the ladder re-arms instead of counting it.
+**Exercises.** §5.2 F16 (engine, Supervisor host), F15 (snapshots as checkpoints).
+**Why alternatives fail.** The old `unrecoverable` state stopped everything and waited for a person who was asleep; a pure restart loop would have kept dying on v7 forever.
+
+## 13. A setting nobody set
+
+**Situation.** A user starts `python -m hearthphoenix.bootstrap -- ./serve.sh` without `--fifo` or `--state`, and a standalone worker sets `HEARTH_PHOENIX_TRANSPORT=socket` but no path or port.
+
+**Trace.**
+1. The bootstrap logs `WARNING --fifo not set; using /run/user/1000/hearthphoenix-1000/serve.sh-4242/cmd.fifo` (and the same for `--state`), creates the directory 0700 and runs normally (§5.2 F17).
+2. The worker logs that it is listening on `.../worker-4250.sock` and serves health there.
+3. Nothing raised, nothing waited, and both paths are in the logs for anyone who needs to connect.
+
+**Exercises.** §5.2 F17.

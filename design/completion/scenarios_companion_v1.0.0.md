@@ -2,7 +2,7 @@
 
 Structural companion to `scenarios_v1.0.0.md`. Non-normative; validates its source. Node IDs match the source's section numbers. Format: `design_suite_companion.md` (taskdagger).
 
-Scenarios introduce no mechanism: every node is a thesis or metric, and every mechanism named in a gloss operand is a spec term (`worker-endpoints`, `supervisor-lifecycle-fixes`, `fleet-amendments`, `wrapper-fixes`, `fleet-scope`, `leak-guard`). Structural edges are the scenarios that reuse an earlier scenario's setup (2 extends 1's supervisor, 7 and 9 extend 2's deployment, 6 extends 3's backoff). Scenario 11 is the apex: the leak guard runs over the test of every other scenario, so it holds reference edges to all of them, and scenario 3 references 1 for the supervisor-free baseline it contrasts with.
+Scenarios introduce no mechanism: every node is a thesis or metric, and every mechanism named in a gloss operand is a spec term (`worker-endpoints`, `supervisor-lifecycle-fixes`, `fleet-amendments`, `wrapper-fixes`, `fleet-scope`, `leak-guard`). Structural edges are the scenarios that reuse an earlier scenario's setup (2 extends 1's supervisor, 7 and 9 extend 2's deployment, 6 extends 3's backoff). Scenario 11 is the apex: the leak guard runs over the test of every other scenario (12 and 13 included), so it holds reference edges to all of them, and scenario 3 references 1 for the supervisor-free baseline it contrasts with.
 
 ## Nodes
 
@@ -73,6 +73,18 @@ Scenarios introduce no mechanism: every node is a thesis or metric, and every me
   :gloss  "surfaces stray-processes via leak-guard for every-scenario-test"
   :tags   (root safety))
 
+(node 12
+  :cat    thesis
+  :term   nobody-is-coming
+  :gloss  "bounds crash-loop via fleet-amendments for no-human-assumed"
+  :tags   (derived safety))
+
+(node 13
+  :cat    thesis
+  :term   unset-setting-defaults
+  :gloss  "provides missing-setting via fleet-amendments for no-human-assumed"
+  :tags   (derived))
+
 ```
 
 ## Dependencies
@@ -96,7 +108,13 @@ Edge lists, read as: row depends on the listed nodes. `●` structural (the defa
 ;; 9 ← 2
 
 ;; section 11 edges
-;; 11 ← ○1, ○2, ○3, ○4, ○5, ○6, ○7, ○8, ○9, ○10
+;; 11 ← ○1, ○2, ○3, ○4, ○5, ○6, ○7, ○8, ○9, ○10, ↗12, ↗13
+
+;; section 12 edges
+;; 12 ← 1, ○3
+
+;; section 13 edges
+;; 13 ← ○3
 ```
 
 ## Integrity
