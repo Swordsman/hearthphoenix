@@ -677,3 +677,23 @@ def test_clean_skips_entry_inside_snapshot_dir(tmp_path, caplog):
         assert sup._available("clean") is False
     assert (inner / "keep").read_text() == "keep"
     assert any("inside the snapshot directory" in r.message for r in caplog.records)
+
+
+def test_snapshot_manager_without_snapshot_dir_keeps_ladder_in_memory(tmp_path, caplog):
+    """A duck-typed snapshot manager without snapshot_dir warns once; the ladder still runs (F17)."""
+    class BareSnapshots:
+        def get_safe_path(self):
+            return None
+
+        def list_snapshots(self):
+            return []
+
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.supervisor"):
+        sup = Supervisor(mock.MagicMock(), BareSnapshots(), FakeLifecycle([]),
+                         worker_cmd=["x"], recovery=FAST)
+        assert sup.status()["recovery"]["rung"] == "restart"
+        sup._decide(Failure(time.time(), 1, None, 0.1, False, None))
+        assert sup.status()["recovery"]["engaged"] is True
+    warned = [r for r in caplog.records if "no snapshot_dir" in r.message]
+    assert len(warned) == 1
+    assert list(tmp_path.iterdir()) == []

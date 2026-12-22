@@ -689,18 +689,38 @@ class Supervisor(Contract):
                        "using 10.0", value)
         return 10.0
 
-    def _recovery_path(self) -> Path:
-        """``<snapshot_dir>/recovery.json``: persisted ladder state."""
-        return Path(self.snapshots.snapshot_dir) / self.RECOVERY_NAME
+    def _snapshot_dir(self) -> Path | None:
+        """The snapshot manager's directory, or None when it exposes none.
 
-    def _events_path(self) -> Path:
-        """``<snapshot_dir>/events.jsonl``: recovery event log."""
-        return Path(self.snapshots.snapshot_dir) / self.EVENTS_NAME
+        A snapshot manager without ``snapshot_dir`` (a duck-typed stand-in)
+        is not an error (F17): the ladder then runs in memory only, without
+        recovery.json or events.jsonl, after one WARNING.
+        """
+        raw = getattr(self.snapshots, "snapshot_dir", None)
+        if isinstance(raw, (str, os.PathLike)):
+            return Path(raw)
+        if not getattr(self, "_no_snapdir_warned", False):
+            self._no_snapdir_warned = True
+            logger.warning("Snapshot manager %r has no snapshot_dir; recovery state "
+                           "and events are kept in memory only", self.snapshots)
+        return None
+
+    def _recovery_path(self) -> Path | None:
+        """``<snapshot_dir>/recovery.json``: persisted ladder state (None: memory only)."""
+        snap_dir = self._snapshot_dir()
+        return snap_dir / self.RECOVERY_NAME if snap_dir is not None else None
+
+    def _events_path(self) -> Path | None:
+        """``<snapshot_dir>/events.jsonl``: recovery event log (None: not recorded)."""
+        snap_dir = self._snapshot_dir()
+        return snap_dir / self.EVENTS_NAME if snap_dir is not None else None
 
     def _load_ladder(self) -> Ladder:
         """Resume the ladder from recovery.json; a missing or bad file starts fresh."""
         state = None
         path = self._recovery_path()
+        if path is None:
+            return Ladder(self._policy)
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -724,6 +744,8 @@ class Supervisor(Contract):
             data = dict(self._ladder.state())
             data["last_change_at"] = self._last_change_at
         path = self._recovery_path()
+        if path is None:
+            return
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -985,8 +1007,9 @@ class Supervisor(Contract):
         delete checkpoints); a missing entry or a file has nothing to clean.
         """
         base = self.worker_path.parent if self.worker_path else Path.cwd()
-        snap_dir = Path(self.snapshots.snapshot_dir).resolve()
-        protected = [snap_dir]
+        snap_dir = self._snapshot_dir()
+        snap_dir = snap_dir.resolve() if snap_dir is not None else None
+        protected = [snap_dir] if snap_dir is not None else []
         if self.worker_path is not None:
             protected.append(self.worker_path.resolve())
         targets: list[Path] = []
@@ -1006,7 +1029,7 @@ class Supervisor(Contract):
             if any(p == real or real in p.parents for p in protected):
                 self._warn_clean(raw, "contains the worker or snapshot directory")
                 continue
-            if snap_dir in real.parents:
+            if snap_dir is not None and snap_dir in real.parents:
                 self._warn_clean(raw, "is inside the snapshot directory")
                 continue
             targets.append(real)
