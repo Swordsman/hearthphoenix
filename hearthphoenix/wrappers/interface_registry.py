@@ -1,8 +1,13 @@
-"""InterfaceRegistry — manages adapter lifecycle, toggle, and queue overflow policy."""
+"""InterfaceRegistry: adapter lifecycle, toggle, and request admission limit.
+
+Each frontend rejects new requests at capacity (``queue_size`` in flight);
+there is no FIFO eviction because in-flight requests cannot be evicted.
+"""
 
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 from .protocol import InterfaceDirection, Message
@@ -25,6 +30,10 @@ class InterfaceRegistry:
         self._enabled: dict[str, bool] = {}
         self._queues: dict[str, BoundedQueue] = {}
         self._translation_engine: TranslationEngine | None = None
+        self._capacity: dict[str, int] = {}
+        self._in_flight: dict[str, int] = {}
+        self._overflows: dict[str, int] = {}
+        self._admission_lock = threading.Lock()
 
     def set_translation_engine(self, engine: TranslationEngine) -> None:
         """Set the translation engine used for routing."""
@@ -38,6 +47,9 @@ class InterfaceRegistry:
         self._frontends[name] = adapter
         self._enabled[name] = True
         self._queues[name] = BoundedQueue(max_size=queue_size)
+        self._capacity[name] = queue_size
+        self._in_flight[name] = 0
+        self._overflows[name] = 0
 
     def unregister(self, name: str) -> None:
         """Unregister a frontend adapter."""
@@ -47,6 +59,10 @@ class InterfaceRegistry:
         del self._frontends[name]
         del self._enabled[name]
         del self._queues[name]
+        with self._admission_lock:
+            self._capacity.pop(name, None)
+            self._in_flight.pop(name, None)
+            self._overflows.pop(name, None)
 
     def enable(self, name: str) -> None:
         """Enable a frontend adapter (start listening)."""
@@ -55,9 +71,7 @@ class InterfaceRegistry:
         if not self._enabled.get(name, False):
             adapter = self._frontends[name]
             if hasattr(adapter, "set_request_handler") and self._translation_engine:
-                adapter.set_request_handler(
-                    lambda msg, src=adapter: self._translation_engine.route(src, msg)
-                )
+                adapter.set_request_handler(self._make_handler(name, adapter))
             adapter.start()
             self._enabled[name] = True
             logger.info("Interface %s enabled", name)
@@ -83,9 +97,7 @@ class InterfaceRegistry:
         for name, adapter in self._frontends.items():
             if self._enabled.get(name, True):
                 if hasattr(adapter, "set_request_handler") and self._translation_engine:
-                    adapter.set_request_handler(
-                        lambda msg, src=adapter: self._translation_engine.route(src, msg)
-                    )
+                    adapter.set_request_handler(self._make_handler(name, adapter))
                 adapter.start()
                 logger.info("Interface %s started", name)
 
@@ -101,6 +113,41 @@ class InterfaceRegistry:
             self._backend.stop()
         except Exception:
             pass
+
+    def _make_handler(self, name: str, adapter: Any) -> Any:
+        """Wrap routing for *adapter* with the in-flight admission limit.
+
+        Rejects new requests at capacity: a request arriving while
+        ``queue_size`` requests are in flight gets an immediate
+        ``queue_overflow`` error reply. Admitted requests are never evicted.
+        """
+
+        def handler(msg: Message) -> Message:
+            with self._admission_lock:
+                capacity = self._capacity.get(name, 0)
+                if self._in_flight.get(name, 0) >= capacity:
+                    self._overflows[name] = self._overflows.get(name, 0) + 1
+                    return Message(
+                        action="error",
+                        payload={"reason": "queue_overflow"},
+                        metadata={"source": name, "error_code": "QUEUE_OVERFLOW"},
+                    )
+                self._in_flight[name] = self._in_flight.get(name, 0) + 1
+            try:
+                return self._translation_engine.route(adapter, msg)
+            finally:
+                with self._admission_lock:
+                    if name in self._in_flight:
+                        self._in_flight[name] -= 1
+
+        return handler
+
+    def overflow_count(self, name: str) -> int:
+        """Return how many requests to *name* were rejected at capacity."""
+        if name not in self._frontends:
+            raise KeyError(f"Adapter not found: {name}")
+        with self._admission_lock:
+            return self._overflows.get(name, 0)
 
     def enqueue_request(self, name: str, message: Message) -> Message | None:
         """Enqueue an incoming request from a frontend.
