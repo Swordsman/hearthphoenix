@@ -7,10 +7,28 @@ daemon can be killed and replaced without collapsing its process tree.
 
 Run as: ``python -m hearthphoenix.bootstrap --fifo PATH --state PATH -- CMD...``
 
-Commands (newline-delimited JSON written to the FIFO):
-    {"cmd": "restart"}                — cycle the daemon (SIGTERM → SIGKILL)
-    {"cmd": "stop"}                   — stop daemon and exit the bootstrap
-    {"cmd": "spawn", "argv": [...]}   — fork+exec a child owned by the bootstrap
+Commands (newline-delimited UTF-8 JSON objects, each line < 4096 bytes,
+written to the FIFO; every command takes optional ``expect_generation``
+and is a logged no-op when it differs from the current generation):
+    {"cmd": "restart"}  running: group-kill then spawn; held-dead/stopped: spawn
+    {"cmd": "stop"}     running: group-kill, record stopped; otherwise no-op
+    {"cmd": "spawn", "argv": [...]?}
+                        running: warn, no-op; held-dead/stopped: spawn (a
+                        given argv replaces the stored daemon argv)
+    {"cmd": "exit"}     group-kill the daemon if any, record stopped, and
+                        exit the bootstrap with code 0
+Malformed or oversized lines are discarded with a warning. SIGTERM/SIGINT
+to the bootstrap act like ``exit``.
+
+In ``auto`` mode an unrequested daemon death (not a commanded cycle) is
+respawned after ``min(0.5 * 2**k, 30.0)`` s, where ``k`` counts consecutive
+quick deaths (lifetime < 10.0 s) including this one; a non-quick death
+resets ``k`` to 0. While waiting, status is ``backoff`` with ``respawn_at``
+set and FIFO commands are still served.
+
+The daemon environment is fixed at launch: the launch env plus
+``HEARTH_PHOENIX_BOOTSTRAP_FIFO`` and ``HEARTH_PHOENIX_BOOTSTRAP_STATE``;
+the daemon runs with stdin on /dev/null.
 """
 
 from __future__ import annotations
@@ -40,6 +58,24 @@ REAPED_CAP = 100
 
 STATUSES = ("running", "held-dead", "stopped", "backoff")
 RESPAWN_MODES = ("auto", "hold")
+
+#: POSIX PIPE_BUF: every FIFO command line must be shorter than this.
+PIPE_BUF = 4096
+FIFO_ENV = "HEARTH_PHOENIX_BOOTSTRAP_FIFO"
+STATE_ENV = "HEARTH_PHOENIX_BOOTSTRAP_STATE"
+FIFO_COMMANDS = ("restart", "stop", "spawn", "exit")
+
+#: A daemon that lived less than this (monotonic seconds) died quickly.
+QUICK_DEATH_S = 10.0
+BACKOFF_BASE_S = 0.5
+BACKOFF_CAP_S = 30.0
+
+
+def backoff_delay(k: int) -> float:
+    """Respawn delay after *k* consecutive quick deaths: min(0.5*2**k, 30.0)."""
+    if k < 0:
+        raise ValueError(f"k must be >= 0: {k!r}")
+    return min(BACKOFF_BASE_S * 2 ** min(k, 64), BACKOFF_CAP_S)
 
 
 def env_hash(env: dict[str, str]) -> str:
@@ -100,7 +136,8 @@ class Bootstrap:
     def __init__(self, daemon_cmd: list[str], fifo_path: Path, state_path: Path,
                  graceful_timeout: float = 30.0, respawn: str = "auto",
                  config_hash: str | None = None,
-                 launch_env: dict[str, str] | None = None) -> None:
+                 launch_env: dict[str, str] | None = None,
+                 clock=time.monotonic) -> None:
         if respawn not in RESPAWN_MODES:
             raise ValueError(f"respawn must be one of {RESPAWN_MODES}: {respawn!r}")
         self.daemon_cmd = list(daemon_cmd)
@@ -111,6 +148,10 @@ class Bootstrap:
         self.config_hash = config_hash
         self.launch_env = dict(os.environ if launch_env is None else launch_env)
         self.launch_env_hash = env_hash(self.launch_env)
+        # Fixed daemon env: reused unchanged by every respawn.
+        self.daemon_env = dict(self.launch_env)
+        self.daemon_env[FIFO_ENV] = str(self.fifo_path.absolute())
+        self.daemon_env[STATE_ENV] = str(self.state_path.absolute())
         self.daemon_pid: int | None = None
         self.daemon: dict | None = None
         self.status = "stopped"
@@ -129,6 +170,10 @@ class Bootstrap:
             if isinstance(rp, list):
                 self.reaped = [p for p in rp if isinstance(p, int)][-REAPED_CAP:]
         self._stopping = False
+        self._clock = clock
+        self._spawned_mono: float | None = None
+        self._quick_deaths = 0
+        self._respawn_due: float | None = None
         self._live_pgid: int | None = None
         self._new_session = False
         self._sig_r, self._sig_w = os.pipe()
@@ -198,13 +243,24 @@ class Bootstrap:
     # -- process management ---------------------------------------------
 
     def _fork_exec(self, argv: list[str]) -> int:
-        """Fork+exec *argv*; in a new session when ``_new_session`` is set."""
+        """Fork+exec *argv*; in a new session when ``_new_session`` is set.
+
+        The daemon (``_new_session`` set) execs with exactly the fixed
+        ``daemon_env`` and stdin on /dev/null.
+        """
         new_session = self._new_session
+        env = self.daemon_env if new_session else None
         pid = os.fork()
         if pid == 0:  # child
             try:
                 if new_session:
                     os.setsid()
+                if env is not None:
+                    devnull = os.open(os.devnull, os.O_RDONLY)
+                    os.dup2(devnull, 0)
+                    if devnull != 0:
+                        os.close(devnull)
+                    os.execvpe(argv[0], argv, env)
                 os.execvp(argv[0], argv)
             except OSError:
                 os._exit(127)
@@ -224,8 +280,10 @@ class Bootstrap:
         self.daemon = {"pid": self.daemon_pid, "pgid": pgid,
                        "start_jiffies": proc_start_jiffies(self.daemon_pid),
                        "generation": self.generation}
+        self._spawned_mono = self._clock()
         self.status = "running"
         self.respawn_at = None
+        self._respawn_due = None
         logger.info("daemon spawned: pid=%d generation=%d",
                     self.daemon_pid, self.generation)
         self._write_state()
@@ -317,30 +375,136 @@ class Bootstrap:
                     logger.warning("daemon died; holding (respawn=hold)")
                     self.status = "held-dead"
                 else:
-                    logger.warning("daemon died; respawning")
-                    self._spawn_daemon()
+                    self._schedule_respawn()
             else:
                 self._add_reaped(pid)
             self._write_state()
 
+    def _schedule_respawn(self) -> float:
+        """Enter ``backoff`` after an unrequested death; return the delay."""
+        lifetime = (self._clock() - self._spawned_mono
+                    if self._spawned_mono is not None else 0.0)
+        if lifetime < QUICK_DEATH_S:
+            self._quick_deaths += 1
+        else:
+            self._quick_deaths = 0
+        delay = backoff_delay(self._quick_deaths)
+        self._respawn_due = self._clock() + delay
+        self.respawn_at = time.time() + delay
+        self.status = "backoff"
+        logger.warning("daemon died after %.2fs; respawning in %.2fs (k=%d)",
+                       lifetime, delay, self._quick_deaths)
+        self._write_state()
+        return delay
+
+    def _select_timeout(self) -> float:
+        """Loop wait: 1.0 s, or less when a backoff respawn falls due sooner."""
+        if self.status == "backoff" and self._respawn_due is not None:
+            return max(0.0, min(1.0, self._respawn_due - self._clock()))
+        return 1.0
+
+    def _maybe_respawn(self) -> None:
+        """Spawn the daemon once a scheduled backoff respawn is due."""
+        if (self.status == "backoff" and self._respawn_due is not None
+                and self._clock() >= self._respawn_due):
+            self._spawn_daemon()
+
     # -- command handling ------------------------------------------------
 
-    def _handle(self, line: str) -> None:
+    def _running(self) -> bool:
+        return self.status == "running" and self.daemon_pid is not None
+
+    def _handle(self, raw: bytes | str) -> None:
+        """Apply one FIFO line per the command x state matrix.
+
+        Malformed lines (not UTF-8, not JSON, not an object, unknown
+        command, bad fields) and lines of PIPE_BUF bytes or more are
+        discarded with a warning; nothing here raises.
+        """
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8", "surrogateescape")
+        if len(raw) >= PIPE_BUF:
+            logger.warning("discarding oversized FIFO line (%d bytes)", len(raw))
+            return
         try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            logger.warning("bad command: %r", line)
+            msg = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            logger.warning("discarding malformed FIFO line: %r", raw[:200])
+            return
+        if not isinstance(msg, dict):
+            logger.warning("discarding non-object FIFO line: %r", raw[:200])
             return
         cmd = msg.get("cmd")
+        if cmd not in FIFO_COMMANDS:
+            logger.warning("discarding unknown FIFO command: %r", cmd)
+            return
+        expect = msg.get("expect_generation")
+        if expect is not None:
+            if not isinstance(expect, int) or isinstance(expect, bool):
+                logger.warning("discarding %s: bad expect_generation %r",
+                               cmd, expect)
+                return
+            if expect != self.generation:
+                logger.info("%s ignored: expect_generation %d != current %d",
+                            cmd, expect, self.generation)
+                return
+        argv = msg.get("argv")
+        if cmd == "spawn" and argv is not None and not (
+                isinstance(argv, list) and argv
+                and all(isinstance(a, str) for a in argv)):
+            logger.warning("discarding spawn: argv must be a non-empty list "
+                           "of strings: %r", argv)
+            return
         if cmd == "restart":
-            self._kill_daemon()
+            if self._running():
+                self._kill_daemon()
             self._spawn_daemon()
-        elif cmd == "stop":
+        elif cmd == "exit":
+            self._kill_daemon()
+            self._respawn_due = None
+            self.status = "stopped"
             self._stopping = True
-        elif cmd == "spawn" and isinstance(msg.get("argv"), list):
-            self._fork_exec([str(a) for a in msg["argv"]])
-        else:
-            logger.warning("unknown command: %r", msg)
+            self._write_state()
+        elif cmd == "stop":
+            if self.status == "backoff":
+                self._respawn_due = None
+                self.status = "stopped"
+                self._write_state()
+                return
+            if not self._running():
+                logger.info("stop ignored: daemon not running (%s)", self.status)
+                return
+            self._kill_daemon()
+            self.status = "stopped"
+            self._write_state()
+        else:  # spawn
+            if self._running():
+                logger.warning("spawn ignored: daemon already running")
+                return
+            if argv is not None:
+                self.daemon_cmd = list(argv)
+            self._spawn_daemon()
+
+    def _feed(self, buf: bytes, data: bytes, discarding: bool
+              ) -> tuple[bytes, bool]:
+        """Split FIFO bytes into lines; drop any line reaching PIPE_BUF."""
+        buf += data
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if discarding:
+                discarding = False
+                logger.warning("discarded tail of oversized FIFO line")
+                continue
+            if line.strip():
+                try:
+                    self._handle(line)
+                except Exception:  # never escape run()
+                    logger.exception("FIFO command failed: %r", line[:200])
+        if len(buf) >= PIPE_BUF:
+            logger.warning("discarding oversized FIFO line (>= %d bytes)",
+                           PIPE_BUF)
+            buf, discarding = b"", True
+        return buf, discarding
 
     # -- main loop --------------------------------------------------------
 
@@ -372,9 +536,11 @@ class Bootstrap:
         os.set_inheritable(fifo_fd, False)
         self._spawn_daemon()
         buf = b""
+        discarding = False
         while not self._stopping:
             try:
-                ready, _, _ = select.select([fifo_fd, self._sig_r], [], [], 1.0)
+                ready, _, _ = select.select([fifo_fd, self._sig_r], [], [],
+                                            self._select_timeout())
             except InterruptedError:
                 ready = []
             for fd in ready:
@@ -387,12 +553,13 @@ class Bootstrap:
                 if fd == self._sig_r:
                     self._reap()
                 else:
-                    buf += data
-                    while b"\n" in buf:
-                        line, buf = buf.split(b"\n", 1)
-                        if line.strip():
-                            self._handle(line.decode())
+                    buf, discarding = self._feed(buf, data, discarding)
+                if self._stopping:
+                    break
+            if self._stopping:
+                break
             self._reap()
+            self._maybe_respawn()
         self._kill_daemon()
         self.status = "stopped"
         self._write_state()

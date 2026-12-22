@@ -19,10 +19,34 @@ design/mcp-transport-and-herd-manager.md — its fleet commands
 
 from __future__ import annotations
 
+import json
+import logging
+import os
+import shutil
+import signal
+import time
+import uuid
 from pathlib import Path
 from typing import Dict, List
 
 from .bootstrap_handle import BootstrapError, BootstrapHandle
+from .procid import same_process
+
+logger = logging.getLogger(__name__)
+
+# A service dir with no state.json younger than this is a launch in
+# progress by another launcher, not a dead bootstrap.
+LAUNCH_GRACE = 30.0
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    """Write *data* as JSON via temp file + os.rename in the same dir."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, path)
 
 
 class FleetManager:
@@ -30,21 +54,114 @@ class FleetManager:
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._handles: Dict[str, BootstrapHandle] = {}
 
     # -- service lifecycle ----------------------------------------------
 
     def launch(self, name: str, daemon_cmd: list[str],
-               graceful_timeout: float = 30.0) -> BootstrapHandle:
-        """Start a bootstrap for *name*; error if it is already running."""
-        existing = self._maybe_handle(name)
-        if existing is not None and existing.bootstrap_alive():
-            raise BootstrapError(f"service {name!r} is already running")
-        handle = BootstrapHandle.launch(
-            daemon_cmd, self.root / name, graceful_timeout=graceful_timeout)
+               graceful_timeout: float = 30.0, group: str | None = None,
+               priority: int = 0, respawn: str = "auto",
+               health: dict | None = None, env: dict | None = None,
+               cwd: str | Path | None = None) -> BootstrapHandle:
+        """Start a bootstrap for service *name* running *daemon_cmd*.
+
+        Launch mutex: the service dir is created with an atomic
+        ``os.mkdir`` (0700). If it already exists with a live bootstrap
+        this raises BootstrapError; with a dead bootstrap the stale dir
+        is reconciled (orphaned daemon group killed, dir removed) and the
+        launch proceeds. Of concurrent duplicate launches exactly one wins.
+
+        *group* is a label, *priority* (int, default 0) orders
+        ``shutdown()`` ascending. *respawn* is ``"auto"`` or ``"hold"``;
+        ``"hold"`` without an attached policy owner (Supervisor) is legal
+        but INERT: a crash stays held-dead until something attaches and
+        decides. *health* is a declarative probe spec read by the health
+        loop. *env* is an environment DELTA applied over the launching
+        process's environment. *cwd* is the bootstrap's (and daemon's)
+        working directory (default: the caller's).
+
+        Writes ``meta.json`` atomically: group, priority, health, plus the
+        resurrection record daemon_cmd, graceful_timeout, respawn, env and
+        cwd (absolute path or null).
+        """
+        if respawn not in ("auto", "hold"):
+            raise ValueError(f"respawn must be 'auto' or 'hold': {respawn!r}")
+        if not isinstance(priority, int) or isinstance(priority, bool):
+            raise ValueError(f"priority must be int: {priority!r}")
+        if not name or "/" in name or name in (".", ".."):
+            raise ValueError(f"invalid service name: {name!r}")
+        run_dir = self.root / name
+        self._acquire(name, run_dir)
+        os.chmod(run_dir, 0o700)
+        abs_cwd = None if cwd is None else str(Path(cwd).absolute())
+        delta = None if env is None else {str(k): str(v) for k, v in env.items()}
+        meta = {
+            "group": group, "priority": priority, "health": health,
+            "daemon_cmd": list(daemon_cmd),
+            "graceful_timeout": float(graceful_timeout),
+            "respawn": respawn, "env": delta, "cwd": abs_cwd,
+        }
+        try:
+            _write_json_atomic(run_dir / "meta.json", meta)
+            launch_env = None if delta is None else {**os.environ, **delta}
+            handle = BootstrapHandle.launch(
+                daemon_cmd, run_dir, graceful_timeout=graceful_timeout,
+                respawn=respawn, env=launch_env, cwd=abs_cwd)
+        except BaseException:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise
         self._handles[name] = handle
         return handle
+
+    def _acquire(self, name: str, run_dir: Path) -> None:
+        """Atomic-mkdir launch mutex; reconciles a dead bootstrap's dir."""
+        for _ in range(5):
+            try:
+                os.mkdir(run_dir, 0o700)
+                return
+            except FileExistsError:
+                pass
+            handle = self._handles.get(name) or BootstrapHandle.attach(run_dir)
+            if handle.bootstrap_alive():
+                raise BootstrapError(
+                    f"launch mutex: service dir exists with a live bootstrap "
+                    f"({name!r})")
+            state = run_dir / "state.json"
+            if not state.exists():
+                try:
+                    age = time.time() - run_dir.stat().st_mtime
+                except FileNotFoundError:
+                    continue
+                if age < LAUNCH_GRACE:
+                    raise BootstrapError(
+                        f"launch mutex: service {name!r} launch in progress")
+            self._reconcile(name, run_dir, handle)
+        raise BootstrapError(f"launch mutex: could not acquire {run_dir}")
+
+    def _reconcile(self, name: str, run_dir: Path,
+                   handle: BootstrapHandle) -> None:
+        """Clean up a dead bootstrap's dir: kill orphan daemon, remove dir."""
+        try:
+            d = handle.state().get("daemon") or {}
+        except (BootstrapError, ValueError):
+            d = {}
+        pid, pgid = d.get("pid"), d.get("pgid")
+        if pid and pgid and same_process(pid, d.get("start_jiffies")):
+            logger.warning("reconcile %s: killing orphaned daemon group %s",
+                           name, pgid)
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        self._handles.pop(name, None)
+        tomb = run_dir.with_name(f".{name}.dead.{uuid.uuid4().hex}")
+        try:
+            os.rename(run_dir, tomb)  # atomic: one reconciler wins
+        except FileNotFoundError:
+            return
+        logger.warning("reconcile %s: removed dead service dir", name)
+        shutil.rmtree(tomb, ignore_errors=True)
 
     def get(self, name: str) -> BootstrapHandle:
         """Handle for *name* (cached from launch, or attached by run-dir)."""
@@ -60,13 +177,14 @@ class FleetManager:
         return pid
 
     def stop(self, name: str, timeout: float = 15.0) -> None:
-        self.get(name).stop(timeout=timeout)
+        """Stop *name*'s daemon and end its bootstrap."""
+        self.get(name).shutdown(timeout=timeout)
 
     def stop_all(self, timeout: float = 15.0) -> None:
         for name in self.services():
             handle = self.get(name)
             if handle.bootstrap_alive():
-                handle.stop(timeout=timeout)
+                handle.shutdown(timeout=timeout)
 
     # -- discovery & status ----------------------------------------------
 
