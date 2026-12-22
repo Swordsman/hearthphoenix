@@ -1,3 +1,5 @@
+> Historical backup, not maintained: describes an early version; see README.md and readme-docs/ for 0.3.0 (for example `unrecoverable` is now `quarantined`, and `Supervisor.wrap()` is deprecated).
+
 # HearthPhoenix
 
 Supervisor/worker harness with pluggable transports and hotswap capability.
@@ -205,7 +207,7 @@ Results appear in `DaemonWrapper.status()["file_monitor"]` but do **not** affect
 
 When multiple adapters are present, health is aggregated as follows:
 
-1. **Backend health is canonical.** It drives the `DaemonWrapper` state machine (`running`, `degraded`, `unrecoverable`).
+1. **Backend health is canonical.** It drives the `DaemonWrapper` state machine (`running`, `degraded`, `unrecoverable`; in 0.3.0 the states are `cold`, `running`, `degraded`, `quarantined`).
 2. **Frontend health is advisory.** Reported in `status()["frontends"]` but does not affect state.
 3. **FileHealthMonitor is advisory.** Reported in `status()["file_monitor"]` but does not affect state.
 4. **Custom health callable overrides backend health.** If provided to `DaemonWrapper`, it is used for state-machine decisions.
@@ -359,7 +361,7 @@ Decorators:
 
 ### `CrashLoopDetector`
 
-Sliding-window crash counter with escalation to unrecoverable.
+Sliding-window crash counter with escalation to unrecoverable (in 0.3.0 it only counts; the recovery ladder decides and `unrecoverable` no longer exists).
 
 ```python
 CrashLoopDetector(

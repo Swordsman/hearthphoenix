@@ -1,12 +1,22 @@
 # HearthPhoenix Phase 2 — Contract System Implementation Checklist
 
-> **Status (2026-07-20): complete.** Everything below is implemented —
+> **Status (2026-07-20): complete.** Everything below is implemented:
 > guarantees.py (per-operation matrix), contracts.py (WorkerContract +
 > @contract), capabilities.py (AST detection), supervisor integration,
-> and the test list is covered by tests/test_contracts.py and
-> tests/test_guarantees.py (see test_worker_contract_declaration,
-> test_verifier_discovers_and_verifies_contracts, downgrade cases).
+> with tests in tests/test_contracts.py and tests/test_guarantees.py.
 > Kept as the original spec record.
+>
+> **Status note (2026-12-22, completion cycle, version 0.3.0).** Where this
+> record and the code differ, the code and `readme-docs/API.md` win:
+> `@contract` takes an `Operation` member (a string raises `TypeError`; the
+> example below is corrected); several methods may share one operation and
+> all must pass; an undeclared operation is `UNKNOWN` ("not checked"),
+> not `NOT_SUPPORTED` (decision C3); a missing health or hotswap capability
+> gives `UNKNOWN`; `DowngradeEngine.apply` is stateless and its failure
+> names are `sigterm_ignored`, `health_timeout`, `health_500`,
+> `serialize_raises`, `deserialize_raises`, `crash_during_transfer`; the
+> verifier calls each contract method with no arguments, so parameters
+> need defaults.
 
 > Derived from the full design doc at `~/.kimi/plans/hourman-daken-blade.md`
 
@@ -37,20 +47,20 @@ Replace monolithic `GuaranteeLevel` (0-4) with a **per-operation guarantee matri
 ### 2. WorkerContract Declaration API
 
 ```python
-from hearthphoenix.contracts import WorkerContract
+from hearthphoenix.contracts import Operation, WorkerContract, contract
 
 class MyWorkerContract(WorkerContract):
-    @contract("stop")
+    @contract(Operation.STOP)
     def graceful_shutdown(self, timeout: float = 5.0) -> bool: ...
-    
-    @contract("health_check")
+
+    @contract(Operation.HEALTH_CHECK)
     def health(self) -> HealthResult: ...
-    
-    @contract("state_transfer")
-    def serialize(self, path: Path) -> None: ...
-    
-    @contract("state_transfer")
-    def deserialize(self, path: Path) -> None: ...
+
+    @contract(Operation.STATE_TRANSFER)
+    def serialize(self, path: Path | None = None) -> None: ...
+
+    @contract(Operation.STATE_TRANSFER)
+    def deserialize(self, path: Path | None = None) -> None: ...
 ```
 
 ### 3. Runtime Contract Verification
@@ -82,7 +92,7 @@ class MyWorkerContract(WorkerContract):
 
 - Contract declared + honored → GUARANTEED
 - Contract declared + violated → downgraded to BEST_EFFORT
-- Contract not declared → NOT_SUPPORTED
+- Contract not declared → UNKNOWN (as built, decision C3; this line originally said NOT_SUPPORTED)
 - Contract verification cached and reused
 - Contract downgrade persists across restarts
 - Supervisor.status() shows per-operation guarantees
