@@ -162,7 +162,8 @@ def test_held_exit_iff_held_dead(tmp_path):
     assert st["held_exit"]["signal"] == signal.SIGKILL
     assert st["held_exit"]["code"] is None
     assert st["held_exit"]["generation"] == 1
-    assert set(st["held_exit"]) == {"code", "signal", "at", "generation"}
+    assert set(st["held_exit"]) == {"code", "signal", "at", "generation",
+                                    "cause"}
 
 
 def test_respawn_at_only_in_backoff(tmp_path):

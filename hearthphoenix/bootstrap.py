@@ -26,6 +26,14 @@ quick deaths (lifetime < 10.0 s) including this one; a non-quick death
 resets ``k`` to 0. While waiting, status is ``backoff`` with ``respawn_at``
 set and FIFO commands are still served.
 
+Every daemon death record (``last_exit``, mirrored by ``held_exit``) carries
+``cause``: ``"commanded"`` when the bootstrap killed the daemon because of a
+FIFO command or SIGTERM/SIGINT, else ``"died"``. A standalone auto-mode
+bootstrap stops spinning at the 30 s cap: after 10 consecutive quick deaths,
+or 3 consecutive exits with code 126/127, the backoff delay becomes
+``--reprobe-interval`` seconds (default 600.0) until a run survives the
+quick-death threshold; both switches are logged.
+
 The daemon environment is fixed at launch: the launch env plus
 ``HEARTH_PHOENIX_BOOTSTRAP_FIFO`` and ``HEARTH_PHOENIX_BOOTSTRAP_STATE``;
 the daemon runs with stdin on /dev/null.
@@ -39,6 +47,7 @@ import errno
 import hashlib
 import json
 import logging
+import math
 import os
 import select
 import signal
@@ -69,6 +78,13 @@ FIFO_COMMANDS = ("restart", "stop", "spawn", "exit")
 QUICK_DEATH_S = 10.0
 BACKOFF_BASE_S = 0.5
 BACKOFF_CAP_S = 30.0
+#: Long-interval reprobe (spec 5.2.17): default interval and entry counts.
+REPROBE_INTERVAL_S = 600.0
+REPROBE_AFTER_QUICK_DEATHS = 10
+REPROBE_AFTER_NOT_FOUND = 3
+#: Exit codes meaning the command could not be found or executed.
+NOT_FOUND_CODES = (126, 127)
+CAUSES = ("died", "commanded")
 
 
 def backoff_delay(k: int) -> float:
@@ -76,6 +92,28 @@ def backoff_delay(k: int) -> float:
     if k < 0:
         raise ValueError(f"k must be >= 0: {k!r}")
     return min(BACKOFF_BASE_S * 2 ** min(k, 64), BACKOFF_CAP_S)
+
+
+def reprobe_interval_setting(value) -> float:
+    """Validate a reprobe interval (spec 5.2.18: never raises).
+
+    None means the default silently. Anything that is not a finite number
+    greater than 0 (strings are parsed as floats) logs one WARNING naming
+    the setting and the default used instead.
+    """
+    if value is None:
+        return REPROBE_INTERVAL_S
+    try:
+        if isinstance(value, bool):
+            raise TypeError("bool")
+        v = float(value)
+    except (TypeError, ValueError):
+        v = None
+    if v is None or not math.isfinite(v) or v <= 0:
+        logger.warning("reprobe_interval %r is not a positive finite number; "
+                       "using default %.1f", value, REPROBE_INTERVAL_S)
+        return REPROBE_INTERVAL_S
+    return v
 
 
 def env_hash(env: dict[str, str]) -> str:
@@ -137,7 +175,8 @@ class Bootstrap:
                  graceful_timeout: float = 30.0, respawn: str = "auto",
                  config_hash: str | None = None,
                  launch_env: dict[str, str] | None = None,
-                 clock=time.monotonic) -> None:
+                 clock=time.monotonic,
+                 reprobe_interval: float | None = None) -> None:
         if respawn not in RESPAWN_MODES:
             raise ValueError(f"respawn must be one of {RESPAWN_MODES}: {respawn!r}")
         self.daemon_cmd = list(daemon_cmd)
@@ -173,6 +212,10 @@ class Bootstrap:
         self._clock = clock
         self._spawned_mono: float | None = None
         self._quick_deaths = 0
+        self.reprobe_interval = reprobe_interval_setting(reprobe_interval)
+        self._not_found = 0        # consecutive exits with code 126/127
+        self._reprobing = False    # backoff delay is the reprobe interval
+        self._commanding = False   # deaths recorded now are "commanded"
         self._respawn_due: float | None = None
         self._live_pgid: int | None = None
         self._new_session = False
@@ -238,7 +281,9 @@ class Bootstrap:
             elif os.WIFEXITED(wstatus):
                 code = os.WEXITSTATUS(wstatus)
         self.last_exit = {"code": code, "signal": sig, "at": time.time(),
-                          "generation": self.generation}
+                          "generation": self.generation,
+                          "cause": ("commanded" if self._commanding
+                                    else "died")}
 
     # -- process management ---------------------------------------------
 
@@ -354,6 +399,28 @@ class Bootstrap:
             return
         self.kill_group(self._daemon_pgid())
 
+    def _commanded_kill(self) -> None:
+        """Group-kill the daemon for a FIFO command or SIGTERM/SIGINT.
+
+        A death that already happened before this kill is reaped first and
+        recorded ``died``; the death this kill causes is ``commanded``.
+        Only the daemon pid is polled here, never other children.
+        """
+        if self.daemon_pid is not None:
+            try:
+                pid, wst = os.waitpid(self.daemon_pid, os.WNOHANG)
+            except ChildProcessError:
+                pid = 0
+            if pid:
+                self._add_reaped(pid)
+                self.daemon_pid = None
+                self._record_exit(wst)
+        self._commanding = True
+        try:
+            self._kill_daemon()
+        finally:
+            self._commanding = False
+
     def _reap(self) -> None:
         """Reap all exited children; respawn the daemon if it died on us."""
         while True:
@@ -385,8 +452,21 @@ class Bootstrap:
         if lifetime < QUICK_DEATH_S:
             self._quick_deaths += 1
         else:
-            self._quick_deaths = 0
-        delay = backoff_delay(self._quick_deaths)
+            self._reset_reprobe(lifetime)
+        code = (self.last_exit or {}).get("code")
+        self._not_found = self._not_found + 1 if code in NOT_FOUND_CODES else 0
+        if not self._reprobing and (
+                self._quick_deaths >= REPROBE_AFTER_QUICK_DEATHS
+                or self._not_found >= REPROBE_AFTER_NOT_FOUND):
+            self._reprobing = True
+            logger.warning(
+                "reprobe: %d consecutive quick deaths, %d consecutive "
+                "not-found exits; backoff interval is now the reprobe "
+                "interval %.1fs until a run survives %.1fs",
+                self._quick_deaths, self._not_found, self.reprobe_interval,
+                QUICK_DEATH_S)
+        delay = (self.reprobe_interval if self._reprobing
+                 else backoff_delay(self._quick_deaths))
         self._respawn_due = self._clock() + delay
         self.respawn_at = time.time() + delay
         self.status = "backoff"
@@ -394,6 +474,23 @@ class Bootstrap:
                        lifetime, delay, self._quick_deaths)
         self._write_state()
         return delay
+
+    def _reset_reprobe(self, lifetime: float) -> None:
+        """A run survived the quick-death threshold: normal schedule again."""
+        if self._reprobing:
+            logger.warning("reprobe: run survived %.2fs; normal backoff "
+                           "schedule restored", lifetime)
+        self._reprobing = False
+        self._quick_deaths = 0
+        self._not_found = 0
+
+    def _check_survival(self) -> None:
+        """Reset the backoff state once the running daemon passes quick_death."""
+        if (self.status == "running" and self._spawned_mono is not None
+                and (self._reprobing or self._quick_deaths or self._not_found)):
+            lifetime = self._clock() - self._spawned_mono
+            if lifetime >= QUICK_DEATH_S:
+                self._reset_reprobe(lifetime)
 
     def _select_timeout(self) -> float:
         """Loop wait: 1.0 s, or less when a backoff respawn falls due sooner."""
@@ -456,10 +553,10 @@ class Bootstrap:
             return
         if cmd == "restart":
             if self._running():
-                self._kill_daemon()
+                self._commanded_kill()
             self._spawn_daemon()
         elif cmd == "exit":
-            self._kill_daemon()
+            self._commanded_kill()
             self._respawn_due = None
             self.status = "stopped"
             self._stopping = True
@@ -473,7 +570,7 @@ class Bootstrap:
             if not self._running():
                 logger.info("stop ignored: daemon not running (%s)", self.status)
                 return
-            self._kill_daemon()
+            self._commanded_kill()
             self.status = "stopped"
             self._write_state()
         else:  # spawn
@@ -560,8 +657,9 @@ class Bootstrap:
             if self._stopping:
                 break
             self._reap()
+            self._check_survival()
             self._maybe_respawn()
-        self._kill_daemon()
+        self._commanded_kill()
         self.status = "stopped"
         self._write_state()
         os.close(fifo_fd)
@@ -574,11 +672,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--graceful-timeout", type=float, default=30.0)
     parser.add_argument("--respawn", choices=RESPAWN_MODES, default="auto")
     parser.add_argument("--config-hash", default=None)
+    parser.add_argument("--reprobe-interval", default=None,
+                        help="seconds between respawn tries after 10 quick "
+                             "deaths or 3 exits 126/127 (default 600.0)")
     parser.add_argument("cmd", nargs="+", help="daemon command")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     Bootstrap(args.cmd, args.fifo, args.state, args.graceful_timeout,
-              respawn=args.respawn, config_hash=args.config_hash).run()
+              respawn=args.respawn, config_hash=args.config_hash,
+              reprobe_interval=args.reprobe_interval).run()
     return 0
 
 
