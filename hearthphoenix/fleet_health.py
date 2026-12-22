@@ -384,9 +384,21 @@ def _host_defaults() -> dict:
     tried: fingerprints of records rolled away from in this climb.
     last_good: fingerprint of the record that last ran stable.
     trial_gen: generation of the current reprobe trial.
+    stopped_mtime: state.json mtime (ns) last seen while quarantined with the
+    bootstrap alive and stopped; unchanged after the bootstrap is gone means
+    it died without an exit command (not an operator stop).
     """
     return {"bootstrap_pid": None, "last_death": None, "own_kill": None,
-            "action_gen": None, "tried": [], "last_good": None, "trial_gen": None}
+            "action_gen": None, "tried": [], "last_good": None, "trial_gen": None,
+            "stopped_mtime": None}
+
+
+def _state_mtime(service_dir: Path) -> int | None:
+    """state.json mtime in ns, or None when it cannot be read."""
+    try:
+        return (Path(service_dir) / STATE_FILE).stat().st_mtime_ns
+    except OSError:
+        return None
 
 
 @dataclass
@@ -910,6 +922,10 @@ class FleetHealthLoop:
         if not isinstance(cmd, list) or not cmd:
             raise ValueError(f"service {obs.name}: no resurrection record")
         pgid = ((obs.state or {}).get("daemon") or {}).get("pgid")
+        if (obs.state or {}).get("status") == "stopped":
+            # The bootstrap group-killed its daemon before recording
+            # 'stopped'; do not signal a pgid that may have been reused.
+            pgid = None
         if kill_orphan and isinstance(pgid, int) and not isinstance(pgid, bool) \
                 and pgid > 1 and pgid != os.getpgrp():
             try:
@@ -962,9 +978,13 @@ class FleetHealthLoop:
     def _maybe_reprobe(self, obs: Observation, r: _ServiceRecovery) -> bool:
         """On a due reprobe make one trial with the last known good record
         (else the current one). For NOT_FOUND the trial is skipped while the
-        executable still does not resolve. Returns True when a trial started."""
+        executable still does not resolve. A bootstrap that ended with status
+        stopped is left down when an operator ended it (state.json rewritten
+        since the quarantine stop); one that died silently is relaunched.
+        Returns True when a trial started."""
         st = (obs.state or {}).get("status")
-        if not obs.bootstrap_alive and st == "stopped":
+        if not obs.bootstrap_alive and st == "stopped" \
+                and r.host.get("stopped_mtime") != _state_mtime(obs.service_dir):
             return False  # an operator ended the bootstrap: leave it down
         now = time.time()
         if not r.ladder.reprobe_due(now):
@@ -1090,6 +1110,8 @@ class FleetHealthLoop:
                 alive=obs.daemon_alive,
                 since_change=self._since_change(obs.meta, now)), "unhealthy")
             acted = True
+        if r.ladder.quarantined and obs.bootstrap_alive and st_status == "stopped":
+            r.host["stopped_mtime"] = _state_mtime(obs.service_dir)
         if not acted:
             if not self._maybe_reprobe(obs, r):
                 self._enforce_quarantine(obs, r)

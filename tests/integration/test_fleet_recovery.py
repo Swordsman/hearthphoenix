@@ -344,6 +344,29 @@ def test_fixture_quarantine_then_rearm(env):
     assert running_argv(fleet, "svc") == GOOD
 
 
+def test_quarantined_bootstrap_killed_is_still_reprobed(env):
+    """A quarantined service whose bootstrap is SIGKILLed (no exit command,
+    state.json still says stopped) is not left down for an operator: the
+    next reprobe relaunches it from meta.json."""
+    fleet, new_loop, _ = env
+    launch(fleet, "svc", BAD, recovery={**FAST, "restart_tries": 1})
+    loop = new_loop()
+    assert tick_until(loop, lambda: health_status(fleet, "svc") == "quarantined",
+                      timeout=30)
+    assert wait_for(lambda: state(fleet, "svc").get("status") == "stopped")
+    loop.tick()  # observes the quarantine-stopped bootstrap
+    old = state(fleet, "svc")["bootstrap_pid"]
+    os.kill(old, signal.SIGKILL)
+    assert wait_for(lambda: not BootstrapHandle.attach(fleet.root / "svc")
+                    .bootstrap_alive())
+    reprobes = events(fleet, "svc").count("reprobe")
+    assert tick_until(loop, lambda: events(fleet, "svc").count("reprobe") > reprobes,
+                      timeout=10)
+    assert wait_for(lambda: state(fleet, "svc").get("bootstrap_pid") not in (None, old))
+    assert tick_until(loop, lambda: state(fleet, "svc").get("status") == "stopped"
+                      and health_status(fleet, "svc") == "quarantined")
+
+
 def test_not_found_reprobe_skipped_until_executable_exists(env, tmp_path):
     """NOT_FOUND: reprobes are skipped while the executable does not resolve;
     once it exists a reprobe trial runs it and a stable trial recovers."""

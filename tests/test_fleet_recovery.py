@@ -120,6 +120,16 @@ def loop_for(fleet, name, result, **kw):
     return loop
 
 
+def tick_until(loop, pred, timeout=5.0):
+    """Tick *loop* until *pred()* holds or *timeout* passes; return pred()."""
+    deadline = time.monotonic() + timeout
+    while True:
+        loop.tick()
+        if pred() or time.monotonic() >= deadline:
+            return pred()
+        time.sleep(0.02)
+
+
 def quarantined_state(at: float) -> dict:
     return {"version": 1, "rung": "quarantine", "rung_index": 4, "attempts": 1,
             "engaged": True, "failure_class": "quick_death",
@@ -147,9 +157,7 @@ def test_crash_loop_climbs_ladder_no_terminal_stop(fleet, cmds):
     update_state(d, status="stopped")  # what the bootstrap does on stop
     n = len(cmds)
     assert loop.tick()["a"]["status"] == "quarantined" and len(cmds) == n
-    time.sleep(0.25)
-    loop.tick()
-    assert cmds[-1] == ("spawn", 5)  # reprobe trial, nobody had to act
+    assert tick_until(loop, lambda: cmds[-1] == ("spawn", 5))  # reprobe trial
     assert "reprobe" in names(d)
     ev = names(d)
     assert ev.count("escalate") == 2 and "quarantine" in ev
@@ -283,8 +291,7 @@ def test_dead_bootstrap_climbs_to_quarantine_not_stop(fleet, cmds):
     assert skipped == [("restart", "exhausted"), ("rollback", "unavailable"),
                        ("older", "unavailable"), ("clean", "unavailable")]
     assert len(cmds) == 3
-    time.sleep(0.25)
-    loop.tick()
+    assert tick_until(loop, lambda: len(cmds) > 3)
     assert cmds[-1] == ("launch", GOOD) and names(d)[-1] == "reprobe"
 
 
@@ -305,9 +312,8 @@ def test_stable_run_resets_ladder_real_time(fleet, cmds):
                             "generation": 2})
     loop.tick()
     assert recovery(d)["engaged"] is True
-    time.sleep(0.35)
-    loop.tick()
-    assert recovery(d)["engaged"] is False and names(d)[-1] == "recovered"
+    assert tick_until(loop, lambda: recovery(d)["engaged"] is False)
+    assert names(d)[-1] == "recovered"
     assert recovery(d)["host"]["last_good"] == record_fingerprint(svc_meta())
 
 
@@ -455,8 +461,7 @@ def test_reprobe_skipped_while_executable_missing(fleet, cmds, tmp_path):
     loop_for(fleet, "a", [UNHEALTHY]).tick()
     assert names(d) == ["reprobe_skipped"] and cmds == []
     (tmp_path / "missing").write_text("")
-    time.sleep(0.15)
-    loop_for(fleet, "a", [UNHEALTHY]).tick()
+    assert tick_until(loop_for(fleet, "a", [UNHEALTHY]), lambda: cmds != [])
     assert names(d)[-1] == "reprobe" and cmds == [("spawn", 1)]
 
 
@@ -625,3 +630,40 @@ def test_corrupt_history_reads_empty(tmp_path, caplog):
     assert read_history(d) == []
     (d / "meta.history.json").write_text(json.dumps([{"x": 1}, svc_meta(GOOD)]))
     assert [h["daemon_cmd"] for h in read_history(d)] == [GOOD]
+
+
+def test_quarantined_bootstrap_dying_silently_is_reprobed(fleet, cmds):
+    """A quarantined (stopped) bootstrap killed without an exit command
+    (state.json untouched) is relaunched by the next reprobe: no path waits
+    for an operator. One ended by an operator exit (state.json rewritten)
+    stays down."""
+    d = make_service(fleet.root, "a", status="stopped", meta=svc_meta(
+        recovery={"reprobe_interval": 0.2}))
+    (d / "recovery.json").write_text(json.dumps(
+        {**quarantined_state(time.time()), "host": {"bootstrap_pid": os.getpid()}}))
+    loop = loop_for(fleet, "a", [UNHEALTHY])
+    assert loop.tick()["a"]["status"] == "quarantined" and cmds == []
+    update_state(d, bootstrap_pid=DEAD_PID)  # stand-in for a silent death
+    st = d / "state.json"
+    os.utime(st, ns=(st.stat().st_atime_ns, recovery(d)["host"]["stopped_mtime"]))
+    assert tick_until(loop, lambda: cmds != [])
+    assert cmds == [("launch", GOOD)] and names(d)[-1] == "reprobe"
+
+
+def test_quarantined_bootstrap_exited_by_operator_stays_down(fleet, cmds):
+    d = make_service(fleet.root, "a", status="stopped", meta=svc_meta(
+        recovery={"reprobe_interval": 0.05}))
+    (d / "recovery.json").write_text(json.dumps(
+        {**quarantined_state(time.time() - 1), "host": {"bootstrap_pid": os.getpid()}}))
+    loop = loop_for(fleet, "a", [UNHEALTHY])
+    loop.tick()  # records the quarantine-stopped state.json (and reprobes)
+    cmds.clear()
+    before = names(d).count("reprobe")
+    update_state(d, bootstrap_pid=DEAD_PID)  # FIFO exit rewrites state.json
+    st = d / "state.json"
+    os.utime(st, ns=(st.stat().st_atime_ns,
+                     recovery(d)["host"]["stopped_mtime"] + 10**9))
+    deadline = time.monotonic() + 0.3
+    while time.monotonic() < deadline:
+        assert loop.tick()["a"]["status"] == "quarantined"
+    assert cmds == [] and names(d).count("reprobe") == before
