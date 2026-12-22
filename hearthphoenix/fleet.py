@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Dict, List
 
 from .bootstrap_handle import BootstrapError, BootstrapHandle
+from .bootstrap import read_state
+from .fleet_health import META_FILE, read_health, read_json_file
 from .procid import same_process
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,27 @@ logger = logging.getLogger(__name__)
 # A service dir with no state.json younger than this is a launch in
 # progress by another launcher, not a dead bootstrap.
 LAUNCH_GRACE = 30.0
+
+
+def classify_status(state_status: str | None, bootstrap_alive: bool,
+                    daemon_alive: bool, health: dict | None) -> str:
+    """Fleet status model (spec 6, amended by spec_v1.0.0 5.2.2).
+
+    stopped: no live bootstrap, or state 'stopped' / unreadable state.
+    degraded: health.json says degraded (overrides running).
+    error: bootstrap alive and state 'held-dead' or 'backoff'.
+    running: bootstrap alive and daemon alive. Anything else (for example
+    a mid-update window with no live daemon) is stopped, never error.
+    """
+    if not bootstrap_alive or state_status in (None, "stopped"):
+        return "stopped"
+    if health is not None and health.get("status") == "degraded":
+        return "degraded"
+    if state_status in ("held-dead", "backoff"):
+        return "error"
+    if daemon_alive:
+        return "running"
+    return "stopped"
 
 
 def _write_json_atomic(path: Path, data: dict) -> None:
@@ -194,25 +217,84 @@ class FleetManager:
         return sorted(found | set(self._handles))
 
     def status(self, name: str) -> dict:
-        """Fleet-level view of one service, including reaped child deaths."""
+        """Unified fleet-level status payload for one service.
+
+        Keys: name, bootstrap_alive, daemon_alive (procid-checked),
+        daemon_pid, restarts, reaped_children, generation, respawn, group,
+        priority, health (health.json contents or None) and status, the
+        computed fleet status: running, error, degraded or stopped.
+        Missing or corrupt state/meta/health files read as absent with a
+        logged warning; this never raises for a known service.
+        """
         handle = self.get(name)
-        try:
-            st = handle.state()
-        except BootstrapError:
-            return {"name": name, "bootstrap_alive": False,
-                    "daemon_alive": False, "error": "no state file"}
-        return {
+        run_dir = handle.state_path.parent
+        st = read_state(handle.state_path)
+        meta = read_json_file(run_dir / META_FILE) or {}
+        health = read_health(run_dir)
+        st_ok = st is not None
+        st = st or {}
+        daemon = st.get("daemon")
+        if not isinstance(daemon, dict):
+            daemon = {}
+        bootstrap_alive = self._bootstrap_alive(handle, st)
+        pid = daemon.get("pid")
+        daemon_alive = bool(
+            st_ok and isinstance(pid, int) and pid > 0
+            and same_process(pid, daemon.get("start_jiffies")))
+        priority = meta.get("priority", 0)
+        payload = {
             "name": name,
-            "bootstrap_alive": handle.bootstrap_alive(),
-            "daemon_alive": handle.daemon_alive(),
-            "daemon_pid": (st.get("daemon") or {}).get("pid"),
+            "bootstrap_alive": bootstrap_alive,
+            "daemon_alive": daemon_alive,
+            "daemon_pid": pid,
             "restarts": st.get("restarts", 0),
             "reaped_children": st.get("reaped", []),
-            "stopping": st.get("status") == "stopped",
+            "generation": st.get("generation", 0),
+            "respawn": st.get("respawn"),
+            "group": meta.get("group"),
+            "priority": priority if isinstance(priority, int) else 0,
+            "health": health,
+            "status": classify_status(st.get("status") if st_ok else None,
+                                      bootstrap_alive, daemon_alive, health),
         }
+        return payload
 
     def status_all(self) -> Dict[str, dict]:
+        """Unified status payload of every known service, keyed by name."""
         return {name: self.status(name) for name in self.services()}
+
+    def _status_view(self, wanted: str) -> Dict[str, dict]:
+        return {n: p for n, p in self.status_all().items()
+                if p["status"] == wanted}
+
+    def status_running(self) -> Dict[str, dict]:
+        """Services whose computed status is running (bootstrap and daemon
+        alive, not degraded). Same payload shape as status_all()."""
+        return self._status_view("running")
+
+    def status_stopped(self) -> Dict[str, dict]:
+        """Services intentionally down or with no live bootstrap. Same
+        payload shape as status_all()."""
+        return self._status_view("stopped")
+
+    def status_error(self) -> Dict[str, dict]:
+        """Services whose daemon is held dead after a crash or in respawn
+        backoff. Same payload shape as status_all()."""
+        return self._status_view("error")
+
+    def status_degraded(self) -> Dict[str, dict]:
+        """Services the health loop marked degraded. Same payload shape as
+        status_all()."""
+        return self._status_view("degraded")
+
+    @staticmethod
+    def _bootstrap_alive(handle: BootstrapHandle, st: dict) -> bool:
+        if handle.proc is not None:
+            return handle.proc.poll() is None
+        pid = st.get("bootstrap_pid")
+        if not isinstance(pid, int) or pid <= 0:
+            return False
+        return same_process(pid, None)
 
     # -- internal ---------------------------------------------------------
 
