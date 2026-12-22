@@ -35,10 +35,16 @@ def rt(monkeypatch, tmp_path):
     return tmp_path / f"hearthphoenix-{os.getuid()}"
 
 
+#: Loggers whose unrelated warnings (a fresh snapshot dir's metadata rebuild)
+#: are not part of the site under test.
+UNRELATED = ("hearthphoenix.snapshot",)
+
+
 def warnings_of(caplog) -> list[str]:
     """Messages of the WARNING records captured from hearthphoenix loggers."""
     return [r.getMessage() for r in caplog.records
-            if r.levelno == logging.WARNING and r.name.startswith("hearthphoenix")]
+            if r.levelno == logging.WARNING and r.name.startswith("hearthphoenix")
+            and r.name not in UNRELATED]
 
 
 def one_warning(caplog, *needles: str) -> str:
@@ -96,7 +102,9 @@ def _running_state(path: Path) -> dict | None:
 
 
 def _exit_bootstrap(proc: subprocess.Popen, fifo: Path) -> None:
-    """Send exit over the FIFO; SIGKILL the group if it does not go."""
+    """Send exit over the FIFO; SIGKILL the bootstrap and daemon groups if needed."""
+    st = _running_state(fifo.with_name("state.json")) or {}
+    daemon_pgid = (st.get("daemon") or {}).get("pgid")
     try:
         if fifo.exists():
             fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
@@ -104,13 +112,16 @@ def _exit_bootstrap(proc: subprocess.Popen, fifo: Path) -> None:
                 os.write(fd, b'{"cmd": "exit"}\n')
             finally:
                 os.close(fd)
-        proc.wait(timeout=15)
+        proc.wait(timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        try:
-            os.killpg(proc.pid, 9)
-        except OSError:
-            pass
-        proc.wait(timeout=5)
+        pass
+    for pgid in (proc.pid, daemon_pgid):
+        if pgid:
+            try:
+                os.killpg(pgid, 9)
+            except OSError:
+                pass
+    proc.wait(timeout=5)
 
 
 def test_bootstrap_main_defaults_only_state(rt, tmp_path, monkeypatch, caplog):
@@ -363,3 +374,100 @@ def test_contracts_env_unknown_value_warns_once(monkeypatch, caplog):
         assert contracts._contracts_enabled() is True
         assert contracts._contracts_enabled() is True
     one_warning(caplog, "HEARTH_PHOENIX_CONTRACTS='sorta'", "'on'")
+
+
+# -- adapter directions -------------------------------------------------------
+
+
+def test_fixture_cli_adapter_frontend(caplog):
+    """Contract fixture cli-adapter-frontend: backend, warning, no raise."""
+    from hearthphoenix.wrappers.adapters import CliAdapter
+    from hearthphoenix.wrappers.protocol import InterfaceDirection
+    with caplog.at_level(logging.WARNING):
+        a = CliAdapter("c", cmd=[sys.executable, "-c", "print('{}')"], direction="frontend")
+    assert a.direction is InterfaceDirection.BACKEND
+    one_warning(caplog, "CliAdapter 'c'", "'frontend'", "'backend'")
+
+
+@pytest.mark.parametrize("cls_name,default", [
+    ("SocketAdapter", "bidirectional"), ("HttpAdapter", "bidirectional"),
+    ("PipeAdapter", "backend"), ("CliAdapter", "backend")])
+def test_adapter_bad_direction_string(caplog, cls_name, default):
+    import io
+    from hearthphoenix.wrappers import adapters
+    cls = getattr(adapters, cls_name)
+    kw = {"in_stream": io.BytesIO(), "out_stream": io.BytesIO()} if cls_name == "PipeAdapter" else {}
+    with caplog.at_level(logging.WARNING):
+        a = cls("x", direction="sideways", **kw)
+    assert a.direction.value == default
+    one_warning(caplog, "'sideways'", repr(default))
+
+
+# -- pipe transport under a bootstrap -----------------------------------------
+
+
+def test_pipe_under_bootstrap_switches_worker_to_socket(tmp_path, caplog):
+    from hearthphoenix.bootstrap_lifecycle import BootstrapLifecycle
+    lc = BootstrapLifecycle(tmp_path / "svc")
+    with caplog.at_level(logging.WARNING):
+        cfg = lc._without_pipe({"HEARTH_PHOENIX_TRANSPORT": "pipe", "X": "1"})
+    sock = str((tmp_path / "svc").absolute() / "worker.sock")
+    assert cfg == {"HEARTH_PHOENIX_TRANSPORT": "socket",
+                   "HEARTH_PHOENIX_SOCKET_PATH": sock, "X": "1"}
+    one_warning(caplog, "'pipe'", sock)
+
+
+def test_long_run_dir_socket_path_is_short_and_stable(tmp_path):
+    from hearthphoenix.bootstrap_lifecycle import default_socket_path_in
+    deep = tmp_path / ("d" * 60) / ("e" * 60)
+    a, b = default_socket_path_in(deep), default_socket_path_in(deep)
+    assert a == b and len(a) <= 107 and a.endswith(".sock")
+
+
+WORKER = """
+import sys
+sys.path.insert(0, {repo!r})
+from hearthphoenix.worker import WorkerApp
+import threading
+app = WorkerApp()
+stop = threading.Event()
+
+@app.run
+def main():
+    stop.wait()
+
+@app.shutdown
+def bye():
+    stop.set()
+
+app.start()
+"""
+
+
+def test_supervisor_pipe_transport_under_bootstrap_runs(tmp_path, caplog):
+    """End to end: a Supervisor given PipeTransport + BootstrapLifecycle warns
+    once, uses a socket in the run dir, and the worker becomes healthy."""
+    from hearthphoenix.bootstrap_lifecycle import BootstrapLifecycle
+    from hearthphoenix.snapshot import SnapshotManager
+    from hearthphoenix.supervisor import Supervisor
+    from hearthphoenix.transports import PipeTransport, SocketTransport
+    rd = tmp_path / "svc"
+    worker = tmp_path / "w.py"
+    worker.write_text(WORKER.format(repo=str(REPO)))
+    snaps = SnapshotManager(tmp_path / "snaps")
+    lifecycle = BootstrapLifecycle(rd, graceful_timeout=2.0)
+    with caplog.at_level(logging.WARNING):
+        sup = Supervisor(PipeTransport(), snaps, lifecycle,
+                         worker_cmd=[sys.executable, str(worker)], worker_path=worker)
+    assert isinstance(sup.transport, SocketTransport)
+    assert sup.transport.socket_path == str(rd.absolute() / "worker.sock")
+    one_warning(caplog, "PipeTransport", str(rd.absolute() / "worker.sock"))
+    try:
+        sup.start(wait_healthy=True, timeout=15)
+        assert sup.state == "running"
+    finally:
+        sup.stop()
+        try:
+            BootstrapHandle.attach(rd).shutdown(timeout=15)
+        except Exception:
+            pass

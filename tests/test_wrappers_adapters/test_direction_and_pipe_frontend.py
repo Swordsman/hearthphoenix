@@ -30,8 +30,8 @@ def _make(cls, direction):
 def test_direction_accepted(cls, value):
     expected = VALUES[value] if isinstance(value, str) else value
     if cls is CliAdapter and expected is not InterfaceDirection.BACKEND:
-        with pytest.raises(ValueError, match="CliAdapter supports BACKEND only"):
-            _make(cls, value)
+        # spec 5.2.18 (F17): warns and uses BACKEND instead of raising.
+        assert _make(cls, value).direction is InterfaceDirection.BACKEND
         return
     adapter = _make(cls, value)
     assert adapter.direction is expected
@@ -39,19 +39,32 @@ def test_direction_accepted(cls, value):
 
 @pytest.mark.parametrize("cls", ALL)
 @pytest.mark.parametrize("bad", ["FRONTEND", "sideways", "", None, 1, object()])
-def test_invalid_direction_raises(cls, bad):
-    with pytest.raises(ValueError):
-        _make(cls, bad)
+def test_invalid_direction_raises(cls, bad, caplog):
+    """spec 5.2.18 (F17): an invalid direction warns once and uses the
+    adapter's default direction instead of raising."""
+    import logging
+    defaults = {CliAdapter: InterfaceDirection.BACKEND, PipeAdapter: InterfaceDirection.BACKEND,
+                HttpAdapter: InterfaceDirection.BIDIRECTIONAL,
+                SocketAdapter: InterfaceDirection.BIDIRECTIONAL}
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.wrappers.adapters"):
+        adapter = _make(cls, bad)
+    assert adapter.direction is defaults[cls]
+    warns = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warns) == 1 and repr(bad) in warns[0].getMessage()
 
 
 def test_fixture_string_direction():
     assert str(SocketAdapter("s", direction="backend").direction) == "InterfaceDirection.BACKEND"
 
 
-def test_fixture_cli_frontend_rejected():
-    with pytest.raises(ValueError) as exc:
-        CliAdapter("c", direction="frontend")
-    assert str(exc.value) == "CliAdapter supports BACKEND only"
+def test_fixture_cli_frontend_rejected(caplog):
+    """Contract fixture cli-adapter-frontend (spec 5.2.18): direction backend,
+    a warning, no raise."""
+    import logging
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.wrappers.adapters"):
+        adapter = CliAdapter("c", direction="frontend")
+    assert adapter.direction is InterfaceDirection.BACKEND
+    assert any("BACKEND only" in r.getMessage() for r in caplog.records)
 
 
 def test_cli_frontend_path_removed():

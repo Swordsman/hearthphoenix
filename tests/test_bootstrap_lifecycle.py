@@ -161,9 +161,16 @@ def test_second_lifecycle_refused_by_owner_lock(run_dir):
 
 
 @pytest.mark.parametrize("t", ["pipe", "pipe_adapter"])
-def test_pipe_transports_rejected(tmp_path, t):
-    with pytest.raises(ValueError, match="pipe transports cannot run under a bootstrap"):
-        _lc(tmp_path).spawn(CMD, {"HEARTH_PHOENIX_TRANSPORT": t})
+def test_pipe_transports_rejected(run_dir, t, caplog):
+    """spec 5.2.18 (F17): a pipe transport is no longer rejected; the worker
+    is switched to the socket transport in the run dir with one WARNING."""
+    with caplog.at_level(logging.WARNING, logger="hearthphoenix.bootstrap_lifecycle"):
+        p = _lc(run_dir).spawn(CMD, {"HEARTH_PHOENIX_TRANSPORT": t})
+    assert p.poll() is None
+    env = Path(f"/proc/{p.pid}/environ").read_bytes().split(b"\0")
+    assert b"HEARTH_PHOENIX_TRANSPORT=socket" in env
+    assert f"HEARTH_PHOENIX_SOCKET_PATH={run_dir.absolute() / 'worker.sock'}".encode() in env
+    assert any(t in r.getMessage() and "socket" in r.getMessage() for r in caplog.records)
 
 
 def _synthetic(run_dir: Path, status: str, cfg: dict) -> None:

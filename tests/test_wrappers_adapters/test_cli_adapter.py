@@ -70,5 +70,5 @@ class TestCliAdapter:
 
     @pytest.mark.parametrize("d", [InterfaceDirection.FRONTEND, InterfaceDirection.BIDIRECTIONAL, "frontend", "bidirectional"])
     def test_non_backend_rejected(self, d):
-        with pytest.raises(ValueError, match="^CliAdapter supports BACKEND only$"):
-            CliAdapter("fe", direction=d)
+        # spec 5.2.18 (F17): warns and uses BACKEND instead of raising.
+        assert CliAdapter("fe", direction=d).direction == InterfaceDirection.BACKEND

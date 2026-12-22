@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import lockfile
 from .bootstrap_handle import BootstrapError, BootstrapHandle
+from .defaults import UNIX_PATH_MAX, ensure_private_dir
 from .lifecycle import WorkerLifecycle
 from .procid import same_process
 from .snapshot import replace_path
@@ -255,6 +256,19 @@ class OwnerLock:
 PIPE_TRANSPORTS = ("pipe", "pipe_adapter")
 
 
+def default_socket_path_in(run_dir: Path) -> str:
+    """``<run_dir>/worker.sock``; when that is too long for a socket address,
+    a stable short path ``/tmp/hearthphoenix-<uid>/w-<hash of run_dir>.sock``
+    (stable so the config hash does not change between spawns)."""
+    run_dir = Path(run_dir).absolute()
+    path = str(run_dir / "worker.sock")
+    if len(os.fsencode(path)) <= UNIX_PATH_MAX:
+        return path
+    digest = hashlib.sha256(os.fsencode(str(run_dir))).hexdigest()[:16]
+    base = ensure_private_dir(Path("/tmp") / f"hearthphoenix-{os.getuid()}")
+    return str((base or run_dir) / f"w-{digest}.sock")
+
+
 def config_hash(config: dict[str, str]) -> str:
     """sha256 hex of *config* as sorted-key JSON (spec 5.2.13, F12)."""
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
@@ -305,16 +319,57 @@ class BootstrapLifecycle(WorkerLifecycle):
 
     # -- adoption protocol ------------------------------------------------
 
+    # -- pipe transports (F9, spec 5.2.18) ---------------------------------
+
+    @property
+    def socket_path(self) -> str:
+        """Unix socket used instead of a pipe transport: ``<run_dir>/worker.sock``
+        (a short temp path when that is too long for a socket address)."""
+        return default_socket_path_in(self.run_dir)
+
+    def _without_pipe(self, config: dict[str, str]) -> dict[str, str]:
+        """Return *config*, or a socket-transport copy when it selects a pipe."""
+        name = config.get("HEARTH_PHOENIX_TRANSPORT")
+        if name not in PIPE_TRANSPORTS:
+            return config
+        path = self.socket_path
+        logger.warning("transport %r cannot run under a bootstrap; using the socket "
+                       "transport on %s", name, path)
+        out = dict(config)
+        out["HEARTH_PHOENIX_TRANSPORT"] = "socket"
+        out["HEARTH_PHOENIX_SOCKET_PATH"] = path
+        return out
+
+    def transport_for(self, transport):
+        """Parent-side transport to use with this lifecycle.
+
+        A :class:`~hearthphoenix.transports.PipeTransport` cannot reach a
+        daemon under a bootstrap, so it is replaced by a
+        :class:`~hearthphoenix.transports.SocketTransport` on
+        :meth:`socket_path` with one WARNING (spec 5.2.18); any other
+        transport is returned unchanged.
+        """
+        from .transports.pipe import PipeTransport
+        from .transports.socket import SocketTransport
+        if not isinstance(transport, PipeTransport):
+            return transport
+        path = self.socket_path
+        logger.warning("PipeTransport cannot reach a worker under a bootstrap; using "
+                       "SocketTransport on %s", path)
+        return SocketTransport(socket_path=path)
+
     def spawn(self, cmd: list[str], config: dict[str, str]) -> BootstrapProcessProxy:
         """Attach, FIFO-spawn or relaunch; return a proxy pinned at the new generation.
 
+        A pipe transport cannot run under a bootstrap (F9): the config is
+        switched to the socket transport on :meth:`socket_path` with one
+        WARNING (spec 5.2.18) instead of raising.
+
         Raises:
-            ValueError: pipe transports cannot run under a bootstrap (F9).
             BootstrapError: owner lock held by a live foreign owner, or the
                 daemon was not observed within ``spawn_timeout``.
         """
-        if config.get("HEARTH_PHOENIX_TRANSPORT") in PIPE_TRANSPORTS:
-            raise ValueError("pipe transports cannot run under a bootstrap")
+        config = self._without_pipe(config)
         self.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.owner.claim_owner(self.run_dir)
         want = config_hash(config)

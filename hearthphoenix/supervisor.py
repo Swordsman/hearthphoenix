@@ -58,7 +58,7 @@ class Supervisor(Contract):
         of the restart rung's backoff (attempt n >= 2 waits
         ``cooldown_seconds * 2**(n-2)``, capped at 60 s).
         """
-        self.transport = transport
+        self.transport = self._transport_for(transport, lifecycle)
         self.snapshots = snapshot_manager
         self.lifecycle = lifecycle
         self.health_check = health_check
@@ -87,6 +87,16 @@ class Supervisor(Contract):
         self._capability_report: CapabilityReport | None = None
         self._verification_report: VerificationReport | None = None
         self._prior_verification_report: VerificationReport | None = None
+
+    @staticmethod
+    def _transport_for(transport: Transport, lifecycle: Any) -> Transport:
+        """A pipe transport cannot reach a worker under a bootstrap (F9): a
+        BootstrapLifecycle swaps it for a socket transport in its run dir,
+        with one WARNING, instead of failing (spec 5.2.18)."""
+        from .bootstrap_lifecycle import BootstrapLifecycle
+        if isinstance(lifecycle, BootstrapLifecycle):
+            return lifecycle.transport_for(transport)
+        return transport
 
     @property
     def state(self) -> str:
@@ -590,6 +600,11 @@ class Supervisor(Contract):
         """Swap injected dependencies without restarting the supervisor process."""
         with self._op_lock:
             # Gap 1.8: validate new transport before swapping, release lock during hooks
+            if transport is not None or lifecycle is not None:
+                adapted = self._transport_for(transport or self.transport,
+                                              lifecycle or self.lifecycle)
+                if adapted is not (transport or self.transport):
+                    transport = adapted
             if transport is not None:
                 # Validate before any swap
                 transport.configure()
