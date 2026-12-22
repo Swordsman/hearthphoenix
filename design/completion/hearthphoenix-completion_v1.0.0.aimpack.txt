@@ -1,0 +1,2560 @@
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="1wzk3"
+X-Aimpack-Version: 1.1.0
+X-Aimpack-Container-Id: a69f81d7-7320-4f76-acb8-05ea642c6f2d
+X-Aimpack-Created: 2026-12-22T03:58:25Z
+X-Aimpack-Container-Checksum-SHA256: 7e5ce33c277a25d4f09d832242f4041d1bf55aa962f2a10ab3fe0323864cef9b
+
+--1wzk3
+Content-Type: text/x-aimpack-meta; role=preamble
+
+This is an aimpack container (AI MimePack).
+Spec: https://github.com/swordsman/aimpack
+
+--1wzk3
+Content-Type: text/x-aimpack-meta; role=readme
+
+HearthPhoenix completion-cycle design suite v1.0.0: mission, spec, scenarios, walkthrough and their structural companions. Normative: mission and spec.
+
+--1wzk3
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename="mission_companion_v1.0.0.md"
+Content-Transfer-Encoding: 8bit
+X-Aimpack-Modified: 2026-12-22T03:58:25Z
+X-Aimpack-Checksum-SHA256: 42557a728393ac331ec0ea53ff556e09bd05a5ea193dd6d56855c044f395184e
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+# Mission companion (v1.0.0)
+
+Structural companion to `mission_v1.0.0.md`. Non-normative; validates its source. Node IDs match the source's section numbers. Format: `design_suite_companion.md` (taskdagger).
+
+Node IDs follow the mission's numbered headings 1 to 7.
+
+## Nodes
+
+```
+(node 1
+  :cat    thesis
+  :term   project-identity
+  :gloss  "defines project-identity for keeping-processes-alive-and-replaceable"
+  :tags   (primitive frozen))
+
+(node 2
+  :cat    thesis
+  :term   problem
+  :gloss  "surfaces documented-features-broken from verified-audit"
+  :tags   (external))
+
+(node 3
+  :cat    metric
+  :term   cycle-end-facts
+  :gloss  "enforces cycle-end-facts via test-per-fact"
+  :tags   (frozen))
+
+(node 4
+  :cat    strategy
+  :term   architecture-rationale
+  :gloss  "constrains design via policy-mechanism-split-and-observed-state"
+  :tags   (frozen))
+
+(node 5
+  :cat    thesis
+  :term   competitive-position
+  :gloss  "maps version-aware-updates to process-manager-gap"
+  :tags   (external))
+
+(node 6
+  :cat    thesis
+  :term   cooperative-position
+  :gloss  "enables coexistence for existing-tooling"
+  :tags   (external))
+
+(node 7
+  :cat    invariant
+  :term   mission-invariants
+  :gloss  "enforces mission-invariants within every-layer"
+  :tags   (root safety frozen))
+
+```
+
+## Dependencies
+
+Edge lists, read as: row depends on the listed nodes. `●` structural (the default when unmarked), `○` reference, `↗` forward reference. Each edge is stated exactly once.
+
+```
+;; section 2 edges
+;; 2 ← 1
+
+;; section 3 edges
+;; 3 ← 2
+
+;; section 4 edges
+;; 4 ← 1, 3
+
+;; section 5 edges
+;; 5 ← 4
+
+;; section 6 edges
+;; 6 ← 4
+
+;; section 7 edges
+;; 7 ← 3, 4, ○5, ○6
+```
+
+## Integrity
+
+Computed by the generator and re-checked by `design_suite_check.py`.
+
+```
+;; integrity
+;; unsafe references .... 0        (must be 0)
+;; orphaned definitions . 0        (must be 0)
+;; circular dependencies  0        (must be 0)
+;; grammar violations ... 0        (must be 0)
+;; forward references ... 0
+;; category coverage .... 4 / 13
+;; tag coverage ......... 5 / 12
+```
+
+
+--1wzk3
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename="mission_v1.0.0.md"
+Content-Transfer-Encoding: 8bit
+X-Aimpack-Modified: 2026-12-22T03:58:25Z
+X-Aimpack-Checksum-SHA256: be989dd38c3a9fe35c76670ad3f889ddc343d0005119c9b6f619336959322c6c
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+# HearthPhoenix Completion Cycle: Mission Statement (v1.0.0)
+
+Status: normative for intent. Companion documents in this directory: `spec_v1.0.0.md` (mechanism), `scenarios_v1.0.0.md`, `walkthrough_v1.0.0.md`, and the four structural companions.
+
+## 1. What the project is
+
+HearthPhoenix is a zero-dependency Python library and command-line tool for keeping long-running processes alive and replaceable. A supervisor owns a disposable worker process and can swap in a new version of it transactionally: snapshot the current code, start the new one, prove it healthy, and commit, or restore the last known good version on failure. A bootstrap process holds a daemon's process tree together across the daemon's own restarts, and a fleet layer manages many bootstrapped services from one directory, with health-driven restarts and an MCP interface so agents can operate the fleet. A wrapper layer puts several network interfaces in front of an external daemon that cannot be modified.
+
+This cycle takes the library from "most parts exist and the unit suite is green" to "every documented feature works end to end, is tested by evidence a second party checked, and is installable as a package with a `hearthphoenix` command."
+
+## 2. The problem it solves
+
+Today the unit suite passes (276 tests), yet the library's headline feature does not work when used as documented. A verified audit (`NOTES/recon-log-2026-12-01.md`, re-checked on 2026-12-22) found:
+
+- The worker SDK never answers health checks on any transport, so every supervised hotswap of a `WorkerApp` worker fails its health check and rolls back. Workers built on the SDK ignore SIGTERM and must be killed.
+- Several transports and adapters cannot work through the stock spawn path (pipes are never connected; adapter transport names are rejected by the worker; two HTTP frontends in one process answer for each other).
+- The bootstrap restarts a dead daemon in a tight loop with no delay, and kills only the daemon's PID, leaking grandchildren.
+- The planned fleet-integration cycle (hold mode, adoption by the supervisor, process-group containment, CAS restarts, health loop, unified CLI, I/O contracts) is fully designed but unbuilt.
+- Every example script either crashes or cannot be stopped, and roughly twenty documentation claims contradict the code.
+
+A user who follows the docs gets a supervisor that rolls back healthy code, a CLI that does not exist, and examples that fail. That is the gap this cycle closes.
+
+## 3. What the system does (at cycle end)
+
+Facts the cycle must make true, each proven by a test:
+
+- A worker built on the SDK serves health and shutdown on whichever transport its supervisor configured (REST, Unix socket, heartbeat file, pipe, CLI), and exits promptly and cleanly on SIGTERM or SIGINT.
+- A supervisor started on such a worker hotswaps a healthy new version (commit) and restores the safe version when the new one is unhealthy (rollback), with no stray processes left behind.
+- A supervisor can run its worker under a bootstrap instead of as a direct child, and a new supervisor adopts a still-running worker after the old supervisor dies, with zero worker downtime.
+- A bootstrap contains its daemon's whole process group, numbers each daemon incarnation with a generation, accepts compare-and-swap commands, backs off when a daemon dies repeatedly, and stops its daemon tree cleanly on SIGTERM.
+- A fleet of services can be launched, listed, filtered by status, health-checked with restart and crash-loop protection, and shut down in priority order, from Python, from the `hearthphoenix` command, or from an MCP client.
+- A daemon wrapper starts the daemon it wraps, exposes it on every configured frontend, rejects excess concurrent requests instead of growing without bound, and reports state driven by backend health.
+- Per-adapter input/output contracts can be registered on the translation layer and are enforced.
+- Every example under `examples/` runs to completion as an automated test.
+- The package builds as a wheel and an sdist, installs into a clean environment, and provides `hearthphoenix` and `python -m hearthphoenix`.
+- The documentation describes the code as it is.
+
+Aspirational and explicitly not promised by this cycle: Windows and macOS support beyond the existing best effort, a continuous-integration service, and anything listed as out of scope in the fleet spec.
+
+## 4. Why this architecture
+
+- **Policy and mechanism stay separate.** The supervisor decides (crash-loop limits, rollback, hotswap); the bootstrap does (spawn, kill, reap, survive). They meet at the existing lifecycle seam, so the supervisor's transactional core is not rewritten. This was decided in the fleet spec and is kept.
+- **Observed state over cached state.** Every layer re-derives its decisions from the state file, process identity and generation each time it acts. That one rule gives adoption, crash-transparent managers and safe concurrent commands without special cases.
+- **The worker side mirrors the transport side.** Each parent-side transport client gets exactly one worker-side endpoint that speaks the same wire format. The worker SDK picks the endpoint from the environment the supervisor provides, so a worker never hard-codes its transport.
+- **Pure standard library.** Zero runtime dependencies keeps the library deployable anywhere Python runs, including inside the processes it supervises. The s-expression features stay an optional import of the separate `pisces` package.
+- **Fix the code when it breaks a sensible intent; fix the docs when the code is the better design.** Each audited contradiction gets one recorded decision, so no contradiction survives in either direction.
+
+## 5. Competitive position
+
+HearthPhoenix replaces hand-rolled restart loops, `systemd` units written per script, and ad hoc "kill and relaunch" scripts for Python services that need to be updated without losing state or uptime. Unlike general process managers (supervisord, systemd, PM2) it understands code versions: it snapshots, health-gates and rolls back an update as one transaction, and it states per operation what it can guarantee about a given worker.
+
+## 6. Cooperative position
+
+It runs alongside existing tooling rather than replacing it. A fleet root can itself be started by systemd or a container entrypoint. Workers can be any executable; the SDK is optional sugar for Python workers. The MCP herd server lets agent frameworks operate the fleet through a standard protocol. Logs are plain files that work with logrotate.
+
+## 7. Invariants
+
+- Zero runtime dependencies: the installed package imports only the Python standard library; `pisces` is optional and imported lazily.
+- Every process has exactly one restart authority at any moment; authorities form a chain, never siblings over the same process.
+- Every layer derives decisions from observed current state, never from cached assumptions, and every command that could act on the wrong incarnation carries a generation guard.
+- A bootstrap has at most one daemon process tree at any time; stopping or cycling a daemon leaves no survivor from its process group.
+- A generation number for a service never goes backward.
+- A supervised update either commits a healthy new version or leaves the safe version running (or reports, without hiding it, that it could not); every update result carries a health result object.
+- No test, example or command leaves a stray process running after it finishes, including when it fails.
+- Each JSON state file has exactly one writing component and is written atomically; every reader treats a missing or corrupt file as absent, never as a crash.
+- Run and service directories are private to their owner (mode 0700).
+- Python 3.10 or newer; Linux is the supported platform.
+- The documentation, the examples and the code agree; where they disagreed, one recorded decision settled which one changes.
+- "Done" means independently checked: every work unit's tests are re-run by someone other than its author, and anything only self-graded is labeled as such.
+- Changes land on a branch and a pull request, never directly on `master`.
+
+
+--1wzk3
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename="scenarios_companion_v1.0.0.md"
+Content-Transfer-Encoding: 8bit
+X-Aimpack-Modified: 2026-12-22T03:58:25Z
+X-Aimpack-Checksum-SHA256: 9375d2d9f98a81954288e154f0d800054028aad6a5ad49beab1a55abc1405e95
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+# Scenarios companion (v1.0.0)
+
+Structural companion to `scenarios_v1.0.0.md`. Non-normative; validates its source. Node IDs match the source's section numbers. Format: `design_suite_companion.md` (taskdagger).
+
+Scenarios introduce no mechanism: every node is a thesis or metric, and every mechanism named in a gloss operand is a spec term (`worker-endpoints`, `supervisor-lifecycle-fixes`, `fleet-amendments`, `wrapper-fixes`, `fleet-scope`, `leak-guard`). Structural edges are the scenarios that reuse an earlier scenario's setup (2 extends 1's supervisor, 7 and 9 extend 2's deployment, 6 extends 3's backoff). Scenario 11 is the apex: the leak guard runs over the test of every other scenario, so it holds reference edges to all of them, and scenario 3 references 1 for the supervisor-free baseline it contrasts with.
+
+## Nodes
+
+```
+(node 1
+  :cat    thesis
+  :term   rest-hotswap-commit-rollback
+  :gloss  "enables commit-then-rollback via worker-endpoints-and-supervisor-lifecycle-fixes"
+  :tags   (derived))
+
+(node 2
+  :cat    thesis
+  :term   adoption-after-supervisor-death
+  :gloss  "enables zero-downtime-adoption via fleet-amendments when supervisor-dies"
+  :tags   (derived safety))
+
+(node 3
+  :cat    thesis
+  :term   exec-failure-backoff
+  :gloss  "bounds respawn-rate via fleet-amendments when exec-fails"
+  :tags   (derived))
+
+(node 4
+  :cat    metric
+  :term   burst-admission-limit
+  :gloss  "bounds in-flight-requests via wrapper-fixes when burst-exceeds-capacity"
+  :tags   (derived))
+
+(node 5
+  :cat    thesis
+  :term   guarded-self-restart
+  :gloss  "gates self-restart via fleet-amendments for current-generation-only"
+  :tags   (derived safety))
+
+(node 6
+  :cat    thesis
+  :term   health-loop-backoff-settles
+  :gloss  "constrains health-loop via fleet-amendments when service-self-crashes"
+  :tags   (derived))
+
+(node 7
+  :cat    thesis
+  :term   interrupted-update-restored
+  :gloss  "enforces safe-version-running via fleet-amendments when update-interrupted"
+  :tags   (derived safety))
+
+(node 8
+  :cat    thesis
+  :term   pipe-direct-and-refused
+  :gloss  "gates pipe-transport via worker-endpoints unless bootstrap-lifecycle"
+  :tags   (derived))
+
+(node 9
+  :cat    thesis
+  :term   owner-last-shutdown
+  :gloss  "serializes fleet-shutdown via fleet-amendments for owner-before-owned"
+  :tags   (derived))
+
+(node 10
+  :cat    thesis
+  :term   io-contract-blocks-message
+  :gloss  "gates outbound-message via fleet-scope when predicate-fails"
+  :tags   (derived))
+
+(node 11
+  :cat    thesis
+  :term   leak-guard-catches-stray
+  :gloss  "surfaces stray-processes via leak-guard for every-scenario-test"
+  :tags   (root safety))
+
+```
+
+## Dependencies
+
+Edge lists, read as: row depends on the listed nodes. `●` structural (the default when unmarked), `○` reference, `↗` forward reference. Each edge is stated exactly once.
+
+```
+;; section 2 edges
+;; 2 ← 1
+
+;; section 3 edges
+;; 3 ← ○1
+
+;; section 6 edges
+;; 6 ← 3
+
+;; section 7 edges
+;; 7 ← 2
+
+;; section 9 edges
+;; 9 ← 2
+
+;; section 11 edges
+;; 11 ← ○1, ○2, ○3, ○4, ○5, ○6, ○7, ○8, ○9, ○10
+```
+
+## Integrity
+
+Computed by the generator and re-checked by `design_suite_check.py`.
+
+```
+;; integrity
+;; unsafe references .... 0        (must be 0)
+;; orphaned definitions . 0        (must be 0)
+;; circular dependencies  0        (must be 0)
+;; grammar violations ... 0        (must be 0)
+;; forward references ... 0
+;; category coverage .... 2 / 13
+;; tag coverage ......... 3 / 12
+```
+
+
+--1wzk3
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename="scenarios_v1.0.0.md"
+Content-Transfer-Encoding: 8bit
+X-Aimpack-Modified: 2026-12-22T03:58:25Z
+X-Aimpack-Checksum-SHA256: 8d43fa53c4dfcbaa807ad6ecb5379b4116b5050f7725ddb817986e16a552e797
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+# HearthPhoenix Completion Cycle: Scenarios (v1.0.0)
+
+Status: non-normative. Validates `mission_v1.0.0.md` and `spec_v1.0.0.md`; introduces no mechanism. Citations: "§N.N" is the completion spec, "fleet §N.N" is `design/fleet-integration-cycle-design.md`. Gaps found by the first cold read (`_cold_read_findings.md`) are resolved by the spec amendments; each trace below follows the amended spec.
+
+## 1. Common case: hotswap a WorkerApp worker over REST, commit then rollback
+
+**Situation.** You have `svc.py`, a worker written with `WorkerApp`, and you want to ship a new version without dropping the service. A Supervisor runs it as a direct child over REST on port 18231.
+
+**Trace.**
+1. You build `Supervisor(RestTransport(port=18231), SnapshotManager(snapdir), WorkerLifecycle(), worker_cmd=[python, "svc.py"], worker_path="svc.py")` and call `start(wait_healthy=True)` (§7 S4).
+2. `start()` takes the operation lock (§7 S1). No safe snapshot exists, so it snapshots `svc.py` as `svc.py.<YYYYMMDD-HHMMSS>` and points the `safe` symlink at it (§3).
+3. `RestTransport.configure()` returns `HEARTH_PHOENIX_TRANSPORT=rest`, `HEARTH_PHOENIX_REST_PORT=18231`. `WorkerLifecycle.spawn` merges these over the parent environment and starts the worker; the transport is not a pipe, so stdio follows `log_mode` (§7 S5).
+4. Inside the worker, `WorkerApp.start()` installs SIGTERM/SIGINT handlers, calls `endpoint_from_env()`, which reads `rest` and returns an `HttpEndpoint` on `127.0.0.1:18231` (§6.1), starts it on a daemon thread, then calls your `@run` function (§6.2 steps 1 to 4).
+5. Back in the supervisor, `await_healthy` polls `RestTransport.health_check`: `GET /health` hits the endpoint, which calls your `@health_check` (normalized per §6.2), replies `{"action":"health","status":"healthy","message":...}` with HTTP 200 (§6.1). `start()` returns; the monitor thread runs.
+6. **Commit.** You call `update("svc_v2.py")`. `update()` takes the operation lock, checks `worker_path` is set (§7 S3), validates the source, snapshots the current file, writes the intent marker `update.intent` in the snapshot directory (§5.2 F15), and stops the old worker through `lifecycle.kill`. The worker runs in its own process group, so the kill sends SIGTERM to the whole group (§7 S9); the worker's handler sets `stopping`, runs your `@shutdown` once, stops the endpoint, and raises `SystemExit(0)` (§6.2). The new file is copied into place (temp file then `os.replace`), the new worker started, health polled, HTTP 200 returned. The supervisor snapshots `svc.py` as post-update, promotes it to `safe`, resets the crash detector, and deletes the intent marker, and returns `{"success": True, "action": "commit", "state": "running", "health": HealthResult(HEALTHY,...)}` (§7 S2).
+7. **Rollback.** You call `update("svc_bad.py")`, whose health function returns `False`. The swap happens as above; each health poll gets HTTP 503 with `"status":"unhealthy"` (§6.1); `RestTransport` catches the `HTTPError`, reads the JSON body, and reports UNHEALTHY with the worker's message while staying connected (§7 S11). After five tries `await_healthy` returns UNHEALTHY. The supervisor kills the bad worker, enters `rolling_back`, restores the `safe` snapshot (the v2 committed in step 6) over `svc.py`, spawns it, re-checks health (HTTP 200), deletes the intent marker, and returns `{"success": False, "action": "rollback", "state": "running", "health": <the failed UNHEALTHY result>}`.
+8. `stop()` kills the worker, joins the monitor, re-checks `_proc` for a worker started during the join (§7 S8). The leak guard finds no process carrying this session's marker (§12.2).
+
+**Exercises.** §3 (REST wire protocol), §5.2 F15, §6.1, §6.2, §7 S1 to S4, S8, S9, S11, §12.2, §12.3 gate 3, §13 ports (port 18231 comes from `free_port()` in tests).
+**Why alternatives fail.** A plain restart loop has no notion of "the last version that passed"; it would keep restarting `svc_bad.py`. Today's code (recon N-A, R37) never answers `/health`, so step 6 itself rolls back.
+
+## 2. Failure case: the supervisor dies while its worker runs under BootstrapLifecycle; adoption
+
+**Situation.** The supervisor from scenario 1 is now deployed so it can itself be restarted: it runs as an auto-mode fleet service, and its worker runs under a hold-mode bootstrap in `/srv/hp/svc-worker`. The supervisor process is OOM-killed.
+
+**Trace.**
+1. Initial start: `Supervisor(..., lifecycle=BootstrapLifecycle("/srv/hp/svc-worker"))`. `BootstrapLifecycle.spawn` first rejects pipe transports (§5.2 F9), then claims `owner.lock` with the supervisor's procid (pid plus start jiffies) and this lifecycle instance's token (fleet §2.3, §5.2 F13). No bootstrap is alive, so it kills any orphaned group recorded in a stale `state.json`, then launches a hold-mode bootstrap with `config_hash` = sha256 of the transport `config` dict (§5.2 F12), which the bootstrap writes to `state.json`. The bootstrap puts the daemon in its own process group, records `daemon.pgid`, `generation` (continuing from any prior state, else 1), and injects `HEARTH_PHOENIX_BOOTSTRAP_FIFO`/`_STATE` (fleet §3.1, §4.1, §6). `spawn` waits for the daemon (`wait_for_daemon`, 10 s) and returns a `BootstrapProcessProxy` pinned at that generation (fleet §4.3).
+2. The supervisor's monitor ticks once a second, calling `proxy.poll()`, which reads `state.json` and procid-checks the daemon.
+3. The supervisor dies. Nothing signals the worker: its parent is the bootstrap, not the supervisor. The worker keeps serving (death matrix row 2, fleet §2).
+4. The supervisor's own auto-mode bootstrap reaps it and respawns it (an unrequested death, so after a backoff delay: 0.5 s if it had lived 10 s or more, §5.2 F1).
+5. The new supervisor calls `start()`; a safe snapshot already exists, so it takes none, and no `update.intent` marker is present, so nothing is restored (§5.2 F15). `BootstrapLifecycle.spawn` reads `owner.lock`: the recorded procid is dead, so the lock is stale and claimable even though the new instance's token differs (reconcile-on-connect, §5.2 F13). The bootstrap is alive, the stored `config_hash` equals the hash of the new supervisor's transport config (ambient environment differences do not matter), the daemon is `running`, its procid matches: the **attach** path (§5.2 F12). No process is started; the proxy is pinned at the current generation.
+6. The worker pid before and after is identical (fleet §5 test 2: zero downtime).
+
+**Variants.** Had the new supervisor been given a different transport config, the hashes would differ and the lifecycle would shut the old bootstrap down with FIFO `exit` and launch a fresh one (§5.2 F0, F12). Had the old supervisor died in the middle of `update()`, the marker would be present and step 5 would restore `safe` first (scenario 7).
+
+**Exercises.** fleet §2.2, §2.3 (adoption, owner lock), death matrix rows 2 and 3, fleet §3.1, §4.3, §6 (generation continuity), §5.2 F0, F1, F9, F12, F13, F15.
+**Why alternatives fail.** With the worker as a direct child, the supervisor's death orphans or kills it; a fresh supervisor would start a second copy (port clash) or restart it (downtime).
+
+## 3. Novel case: a daemon whose exec fails; auto-respawn backoff
+
+**Situation.** You launch `fleet launch reports -- /opt/reports/bin/run` but the path is a typo. The bootstrap is in auto mode.
+
+**Trace.**
+1. The bootstrap forks; the child's `execvp` fails and exits 127 at once. The bootstrap reaps it, measuring lifetime with `time.monotonic()` from spawn to reap: well under 10.0 s, so it is an unrequested quick death; `k` counts consecutive quick deaths including this one, so `k = 1` (§5.2 F1).
+2. Before scheduling anything it group-kills the dead daemon's process group (fleet §3.1), then writes `"status": "backoff"`, `"respawn_at": now + 1.0` (delay `min(0.5 * 2**1, 30.0)`), and `last_exit` with code 127 (§5.2 F0 schema).
+3. The bootstrap's `select` timeout becomes the time until `respawn_at`; it keeps reading the FIFO and handling signals during the wait (never `sleep`).
+4. At `respawn_at` it spawns again (generation +1); the child fails again; `k = 2`, delay 2.0 s; then 4, 8, 16, 30, 30, ... seconds.
+5. `fleet status reports` maps `backoff` to `error` (§5.2 F1, fleet §6).
+6. You fix the command and send `spawn` with `"argv": ["/opt/reports/bin/run-reports"]` (§5.2 F2). `spawn` during backoff cancels the wait and spawns immediately; because this `spawn` actually starts a daemon, the new argv replaces `state.json` `argv` and is used for every later respawn. The daemon lives past 10 s; when it next dies unrequested, the death is not quick, so `k = 0` and the delay is 0.5 s.
+
+**Edges.** A `spawn` with an argv sent while the daemon is already running is a no-op and changes nothing, argv included (§5.2 F2). Resurrection after bootstrap death uses `meta.json` `daemon_cmd`, so the fixed argv is lost then (documented in F2; the operator must relaunch).
+
+**Exercises.** §5.2 F0, F1, F2, F6 (any malformed line during the wait is discarded), fleet §3.1, §4.1 matrix, fleet §6 status model.
+**Why alternatives fail.** Today's bootstrap (R2) respawns in a tight loop, pinning a CPU and filling `bootstrap.log`.
+
+## 4. Load case: a burst against a wrapper frontend hits the admission limit
+
+**Situation.** A `DaemonWrapper` fronts a slow backend daemon (2 s per request) with an HTTP frontend registered with `queue_size=100`. A client fires 250 concurrent requests.
+
+**Trace.**
+1. The wrapper was built with `manage_daemon=True` and no lifecycle, so it created a `WorkerLifecycle()` and started the daemon (§8 D1). The backend adapter got `set_process` if it had one (§8 D7).
+2. The HTTP frontend runs a `ThreadingHTTPServer` with a handler class made for this adapter instance (§8 D3), so each of the 250 connections gets a thread.
+3. Each request passes through the admission counter the `InterfaceRegistry` wrapped around this frontend's handler (§8 D8). Requests 1 to 100 increment the in-flight count and go to the translation engine and backend.
+4. Requests 101 to 250 arrive while 100 are in flight. Each is rejected at once with `Message(action="error", payload={"reason":"queue_overflow"}, metadata={"source": name, "error_code": "QUEUE_OVERFLOW"})`; `overflow_count(name)` reaches 150. Memory stays flat.
+5. As requests complete, the count drops and new arrivals are admitted again.
+6. Meanwhile the wrapper's monitor evaluates `backend.health_check(timeout=2.0)` every 5 s. If the slow backend times out three times in a row, state becomes `degraded`; the first healthy result returns it to `running` (§8 D2).
+
+**Exercises.** §8 D1, D2, D3, D7, D8.
+**Why alternatives fail.** Today's `BoundedQueue` is not on the synchronous path (R29) and the single-threaded server (R27) serializes everything; an unbounded thread-per-request server without admission grows until memory runs out.
+
+## 5. Self-modification case: a daemon restarts itself with `expect_generation`
+
+**Situation.** A piscesdb-shaped daemon under an auto-mode bootstrap reloads its own code when a marker file appears.
+
+**Trace.**
+1. On startup the daemon reads `HEARTH_PHOENIX_BOOTSTRAP_STATE`, retrying briefly until `state.daemon.pid == os.getpid()`, then records its generation, say 7 (fleet §4.8 startup race guard).
+2. The marker file appears (stdin is `/dev/null` under the bootstrap, so a file is the trigger).
+3. The daemon writes one line, under 4096 bytes, to `HEARTH_PHOENIX_BOOTSTRAP_FIFO`: `{"cmd":"restart","expect_generation":7}` (fleet §3.2, §3.4).
+4. The bootstrap reads it; current generation is 7, so the guard matches. State is `running`, so the command cycles: group-kill (SIGTERM to the group, grace, SIGKILL), then spawn generation 8 (fleet §4.1 matrix). `restarts == generation - 1` stays true; the old pid is in `reaped`.
+5. Had the line been delayed until after something else already restarted the daemon (generation 8), the guard would mismatch and the bootstrap would log and ignore it: no double restart.
+
+**Backoff.** This death is a commanded cycle (a CAS-guarded command from the daemon itself), not an unrequested death, so generation 8 starts immediately and the quick-death counter is unchanged, even if the marker appeared within 10 s of start (§5.2 F1).
+
+**Exercises.** fleet §3.2, §3.4, §4.1 (env injection, matrix), §4.8, §6 FIFO protocol; §10.1 (`examples/self_restart_daemon.py`); §5.2 F1 (commanded cycles), F4 (its test depends on the respawn task).
+**Why alternatives fail.** Without generations, "restart me" can arrive after a restart already happened and kill the fresh successor.
+
+## 6. Nobody anticipated: the fleet health loop races auto-respawn backoff
+
+**Situation.** Service `ingest` (auto mode, `{"type":"pid"}` probe, watched by `hearthphoenix fleet watch`) starts crashing within seconds of every start because its database is down.
+
+**Trace.**
+1. Each crash is an unrequested quick death, so the bootstrap enters backoff with growing delays (§5.2 F1); every respawn bumps the generation.
+2. The health loop ticks every 10 s. While `state.json` status is `backoff`, it records `unhealthy` in `health.json` and issues no restart: the bootstrap is already handling it (§5.2 F14 a). So the loop never cancels the backoff with a restart of its own.
+3. The loop counts crashes into its crash-loop detector: each restart it issues, plus each generation increase it observes that it did not cause, counting the delta (§5.2 F14 b). Three bootstrap respawns within 600 s reach the threshold.
+4. On reaching it, the loop marks `ingest` `degraded` and sends a CAS-guarded FIFO `stop`, so the bootstrap cancels any pending backoff, records `stopped` and stops respawning (§5.2 F14 c, F1).
+5. With the daemon stopped there are no more unrequested respawns, so nothing re-arms the service by accident. When the database is back, the operator runs `hearthphoenix fleet restart ingest`; the generation changes and the re-arm rule clears `degraded` (§5.2 F14 d, fleet §4.5).
+
+**Outcome.** A self-crashing service settles in a stable state: degraded, stopped, visible as `degraded` in fleet status, waiting for an operator. The loop and the backoff never fight over the same restart.
+
+**Exercises.** §5.2 F1, F14, fleet §4.5 (grace, crash loop, re-arm), fleet §3.2 (CAS), fleet §6 status model.
+
+## 7. Nobody anticipated (2): SIGTERM reaches the supervisor during `update()`
+
+**Situation.** The supervisor of scenario 2 is itself a fleet service. The operator runs `hearthphoenix fleet restart svc-supervisor` while an `update()` is copying a new worker directory into place.
+
+**Trace.**
+1. Before stopping the old worker, `update()` wrote `update.intent` (`{"source", "pid", "started_at"}`, atomic) in the snapshot directory (§5.2 F15). The supervisor's auto-mode bootstrap now group-kills it (SIGTERM, grace, SIGKILL; fleet §3.1). The Supervisor has no signal handling, so the process dies wherever it is, and the marker stays on disk.
+2. Worker side: if `update()` had already called `lifecycle.kill`, the proxy's make-it-stop sent CAS-guarded FIFO `stop`, so the worker bootstrap shows `stopped` (fleet §4.3). If the worker path is a directory, the swap is copy into a sibling temp directory, rename the target to `<name>.hp-prev`, rename the temp directory to the target, delete `<name>.hp-prev` (§5.2 F15); whichever rename the kill interrupted, the target is either the whole old tree or the whole new tree, never a half copy.
+3. The new supervisor starts. `start()` finds the marker and a safe snapshot: it calls `lifecycle.reset()` (for `BootstrapLifecycle`, make-it-stop if the bootstrap is alive, so the next `spawn` cannot attach to an unvalidated incarnation), restores `safe` over `worker_path`, deletes the marker and logs a WARNING (§5.2 F15).
+4. Only then does it spawn: it claims the stale `owner.lock`, finds the bootstrap alive and the daemon `stopped`, sends FIFO `spawn`, and the worker runs the last validated version.
+
+**Outcome.** The mission invariant "a supervised update either commits a healthy new version or leaves the safe version running" holds across supervisor death: the interrupted update is treated as not having happened, and the operator can retry it.
+
+**Exercises.** §5.2 F15, fleet §2.3 (stopped row), fleet §4.3, death matrix row 3, §7 S1.
+
+## 8. Pipe transport, direct and refused under a bootstrap
+
+**Situation.** A worker that speaks JSON lines on stdio, supervised over the pipe transport.
+
+**Trace.**
+1. `PipeTransport.configure()` gives `HEARTH_PHOENIX_TRANSPORT=pipe`. `WorkerLifecycle.spawn` sees `pipe` and passes `stdin=PIPE, stdout=PIPE` in bytes mode (§7 S5); the supervisor binds the process to the transport with `set_process`.
+2. In the worker, `PipeEndpoint.start()` duplicates fd 1 for the protocol and points fd 1 and `sys.stdout` at fd 2 so stray `print` calls go to stderr (§6.1).
+3. Health: the supervisor writes `{"action":"health"}\n`; the endpoint replies with one line `{"action":"health","status":"healthy","message":"ok"}` on the duplicated descriptor (§6.1, §13 wire formats). Parent-side parsing accepts `healthy` (and `ok`) (§13).
+4. Stop: the supervisor closes the pipe; EOF on stdin calls `request_shutdown()`, which sends SIGTERM to the worker itself, taking the one shutdown path (§6.2).
+5. Under a bootstrap: `Supervisor(PipeTransport(), ..., lifecycle=BootstrapLifecycle(d)).start()` raises `ValueError("pipe transports cannot run under a bootstrap")` before any process exists, because the bootstrap routes daemon stdio to `bootstrap.log` (§5.2 F9).
+
+**Exercises.** §3, §6.1 `PipeEndpoint`, §6.2, §7 S5, §5.2 F9, §13.
+
+## 9. Fleet ordered shutdown with a supervised worker
+
+**Situation.** A fleet root holds `herd` (priority 100), `watch` (priority 100), `svc-supervisor` (priority 10, auto) and `svc-worker` (priority 0, hold, attached by the supervisor). The host is going down; systemd runs `hearthphoenix fleet shutdown`.
+
+**Trace.**
+1. `FleetManager.shutdown(timeout=15.0)` sorts services by ascending priority, then by name within a tier (fleet §4.4), then moves every hold-mode service whose `owner.lock` names a live procid to the end (§5.2 F11). `svc-worker` (hold, owned by the live supervisor) moves last; the order is `svc-supervisor`, `herd`, `watch`, `svc-worker`.
+2. Each service is stopped with `BootstrapHandle.shutdown()`: FIFO `exit`, which group-kills the daemon, writes `stopped` and ends the bootstrap with code 0; the call returns once the bootstrap process is gone and raises `BootstrapError` on timeout (§5.2 F0).
+3. `svc-supervisor` goes first, so the policy owner is gone before its worker stops and nothing respawns the worker mid-shutdown. `herd` and `watch` follow.
+4. `svc-worker` stops last. No bootstrap survives, so `shutdown` leaves no process behind.
+
+**Outcome.** The policy owner stops before what it owns, whatever priorities the operator chose; the docs still recommend giving a supervisor service a lower priority number than its worker service (§5.2 F11). The emergency `stop_all()` is unordered and also uses `shutdown`, so it ends every bootstrap, but it gives no ordering guarantee.
+
+**Exercises.** §5.2 F0, F11, fleet §4.4 (shutdown, stop_all), §6 (priority), fleet §2 authority chain.
+
+## 10. Per-adapter I/O contracts block a malformed outbound message
+
+**Situation.** A wrapper translates HTTP frontend requests to a socket backend. You require every outbound message to the backend to carry `payload.id`.
+
+**Trace.**
+1. `register_io_contract("socket_backend", "outbound", lambda m: "id" in m.get("payload", {}), name="has-id")` (fleet §4.7).
+2. A request arrives without `id`. Inside `translate()`, inbound contracts (none) run, then transforms, then outbound contracts in registration order. `has-id` returns False.
+3. `translate()` raises the existing `ContractViolationError` naming adapter `socket_backend`, direction `outbound`, predicate `has-id`, and a summary of the message (fleet §4.7, §13 errors). The frontend returns an error to the client; the backend never sees the bad message.
+4. With `HEARTH_PHOENIX_CONTRACTS=off` in the environment, the predicate is skipped and the message passes.
+
+**Exercises.** fleet §4.7, §13 (error types), fleet §5 test 10.
+
+## 11. The leak guard catches a stray grandchild
+
+**Situation.** An integration test launches a fleet service whose daemon forks a helper, then the test fails on an assertion before its teardown stops the fleet.
+
+**Trace.**
+1. At session start `tests/conftest.py` set `HEARTH_PHOENIX_TEST_RUN=<uuid hex>` in `os.environ` (§12.2). The bootstrap, the daemon and the helper all inherit it, including across `setsid`.
+2. The fixture finalizer should call `stop_all` and group-kill recorded pgids (fleet §5); suppose it was skipped by a bug.
+3. At session end the guard scans `/proc/*/environ`, skipping the pytest process, and finds three matches. It SIGKILLs the process group of each match that leads one (the daemon leads its own group per fleet §3.1) and the bare pid of the rest, then fails the session listing pids and command lines.
+4. The failure turns a silent leak into a red build, enforcing the mission invariant "no test leaves a stray process".
+
+**Exercises.** §12.2, fleet §5 teardown rule, fleet §3.1 (process groups).
+
+
+--1wzk3
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename="spec_companion_v1.0.0.md"
+Content-Transfer-Encoding: 8bit
+X-Aimpack-Modified: 2026-12-22T03:58:25Z
+X-Aimpack-Checksum-SHA256: 7b458f12cf242829f2f9ab6cdd390e6ec66078c2e21ca58596041353ec90d3b5
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+# Spec companion (v1.0.0)
+
+Structural companion to `spec_v1.0.0.md`. Non-normative; validates its source. Node IDs match the source's section numbers. Format: `design_suite_companion.md` (taskdagger).
+
+## Nodes
+
+```
+(node 1
+  :cat    notation
+  :term   key-terms
+  :gloss  "defines key-terms for completion-cycle"
+  :tags   (primitive frozen))
+
+(node 2
+  :cat    constraint
+  :term   normative-dependencies
+  :gloss  "imports fleet-spec via amendment-precedence for workstream-f"
+  :tags   (external frozen))
+
+(node 3
+  :cat    model
+  :term   observed-substrate
+  :gloss  "defines observed-substrate from verified-baseline within existing-library"
+  :tags   (external durable))
+
+(node 4
+  :cat    model
+  :term   cycle-architecture
+  :gloss  "dispatches workstreams via dag-queues from test-infrastructure-first"
+  :tags   (derived))
+
+(node 5
+  :cat    component
+  :term   workstream-f
+  :gloss  "contains fleet-integration-cycle within fleet-spec-plus-amendments"
+  :tags   (derived))
+
+(node 5.1
+  :cat    constraint
+  :term   fleet-scope
+  :gloss  "bounds fleet-integration-cycle within fleet-spec-sections-two-to-seven"
+  :tags   (external))
+
+(node 5.2
+  :cat    mechanism
+  :term   fleet-amendments
+  :gloss  "constrains bootstrap-handle-fleet-lifecycle via amendments-f0-to-f15 unless fleet-spec-silent"
+  :tags   (frozen safety))
+
+(node 5.2.1
+  :cat    record
+  :term   stop-exit-state-schema
+  :gloss  "defines state-json-schema via stop-versus-exit for bootstrap-handle"
+  :tags   (frozen safety durable))
+
+(node 5.2.2
+  :cat    mechanism
+  :term   auto-respawn-backoff
+  :gloss  "bounds respawn-rate via exponential-delay when unrequested-quick-death"
+  :tags   (safety))
+
+(node 5.2.3
+  :cat    protocol
+  :term   fifo-spawn-semantics
+  :gloss  "constrains fifo-spawn via command-state-matrix for argv-replacement"
+  :tags   (frozen))
+
+(node 5.2.4
+  :cat    constraint
+  :term   bootstrap-cwd
+  :gloss  "provides working-directory to daemon via launch-cwd"
+  :tags   (optional))
+
+(node 5.2.5
+  :cat    constraint
+  :term   work-order-hygiene
+  :gloss  "isolates file-edits within dag-wave"
+  :tags   (internal))
+
+(node 5.2.6
+  :cat    constraint
+  :term   work-order-environment
+  :gloss  "defines executor-environment for work-orders"
+  :tags   (external))
+
+(node 5.2.7
+  :cat    invariant
+  :term   malformed-fifo-input
+  :gloss  "bounds fifo-input via discard-with-warning unless valid-json-object"
+  :tags   (safety))
+
+(node 5.2.8
+  :cat    constraint
+  :term   timeout-errors-folded
+  :gloss  "maps stop-timeouts to bootstrap-error via stop-exit-state-schema"
+  :tags   (derived))
+
+(node 5.2.9
+  :cat    form
+  :term   mcp-schema-details
+  :gloss  "exports parameter-defaults via tool-from-callable unless not-json-serializable"
+  :tags   (external))
+
+(node 5.2.10
+  :cat    invariant
+  :term   no-pipe-under-bootstrap
+  :gloss  "gates pipe-transports at bootstrap-lifecycle-spawn"
+  :tags   (safety))
+
+(node 5.2.11
+  :cat    mechanism
+  :term   superseded-not-crash
+  :gloss  "isolates superseded-incarnation from crash-count via proxy-superseded-flag"
+  :tags   (safety))
+
+(node 5.2.12
+  :cat    strategy
+  :term   ordered-shutdown-owners
+  :gloss  "serializes fleet-shutdown via owned-hold-services-last"
+  :tags   (safety))
+
+(node 5.2.13
+  :cat    mechanism
+  :term   adoption-config-hash
+  :gloss  "gates adoption via config-hash-comparison unless hash-mismatch"
+  :tags   (safety))
+
+(node 5.2.14
+  :cat    mechanism
+  :term   owner-lock-token
+  :gloss  "isolates owner-lock-claims via per-instance-token"
+  :tags   (safety))
+
+(node 5.2.15
+  :cat    mechanism
+  :term   health-loop-backoff
+  :gloss  "gates health-loop-restarts via backoff-status-and-crash-count"
+  :tags   (safety))
+
+(node 5.2.16
+  :cat    mechanism
+  :term   interrupted-updates
+  :gloss  "journals update-intent via intent-marker for restore-on-start"
+  :tags   (safety durable))
+
+(node 6
+  :cat    component
+  :term   workstream-w
+  :gloss  "contains worker-side within worker-sdk"
+  :tags   (derived))
+
+(node 6.1
+  :cat    protocol
+  :term   worker-endpoints
+  :gloss  "provides worker-endpoint for each-transport-name via endpoint-from-env"
+  :tags   (primitive internal))
+
+(node 6.2
+  :cat    mechanism
+  :term   worker-app
+  :gloss  "serializes worker-shutdown via sigterm-path for exit-code-zero"
+  :tags   (safety internal))
+
+(node 6.3
+  :cat    mechanism
+  :term   graceful-shutdown-timeout
+  :gloss  "bounds signal-handler-duration via forced-exit-timer when timeout-given"
+  :tags   (optional))
+
+(node 7
+  :cat    mechanism
+  :term   supervisor-lifecycle-fixes
+  :gloss  "enforces supervisor-correctness via s1-to-s11 within supervisor-and-lifecycle"
+  :tags   (safety))
+
+(node 7.1
+  :cat    invariant
+  :term   operation-lock
+  :gloss  "serializes supervisor-operations via reentrant-op-lock"
+  :tags   (safety))
+
+(node 7.2
+  :cat    form
+  :term   update-health-result
+  :gloss  "defines update-result via health-result for every-update"
+  :tags   (frozen))
+
+(node 7.3
+  :cat    invariant
+  :term   update-requires-path
+  :gloss  "gates update when worker-path-missing"
+  :tags   (safety))
+
+(node 7.4
+  :cat    mechanism
+  :term   start-wait-healthy
+  :gloss  "gates start via await-healthy when wait-healthy"
+  :tags   (optional))
+
+(node 7.5
+  :cat    mechanism
+  :term   pipe-transport-pipes
+  :gloss  "provides stdio-pipes to worker when pipe-transport"
+  :tags   (internal))
+
+(node 7.6
+  :cat    invariant
+  :term   idempotent-kill
+  :gloss  "constrains kill to no-signal when process-exited"
+  :tags   (safety))
+
+(node 7.7
+  :cat    notation
+  :term   state-names
+  :gloss  "defines supervisor-state-names from code"
+  :tags   (frozen))
+
+(node 7.8
+  :cat    invariant
+  :term   no-orphan-after-stop
+  :gloss  "enforces no-live-worker at stop via recheck-after-join"
+  :tags   (safety))
+
+(node 7.9
+  :cat    mechanism
+  :term   direct-process-groups
+  :gloss  "contains worker-helpers via process-group-kill"
+  :tags   (safety))
+
+(node 7.10
+  :cat    constraint
+  :term   log-handle-hygiene
+  :gloss  "bounds file-descriptors via close-after-popen"
+  :tags   (internal))
+
+(node 7.11
+  :cat    protocol
+  :term   transport-parser-tolerance
+  :gloss  "maps health-replies to health-status via tolerant-parsing"
+  :tags   (internal))
+
+(node 8
+  :cat    mechanism
+  :term   wrapper-fixes
+  :gloss  "gates daemon-wrapper-requests via admission-limit-and-backend-health"
+  :tags   (safety))
+
+(node 8.1
+  :cat    mechanism
+  :term   default-lifecycle
+  :gloss  "provides worker-lifecycle to daemon-wrapper unless attach-mode"
+  :tags   (derived))
+
+(node 8.2
+  :cat    mechanism
+  :term   backend-health-state
+  :gloss  "tracks wrapper-state via backend-health-checks"
+  :tags   (safety))
+
+(node 8.3
+  :cat    component
+  :term   http-adapter-server
+  :gloss  "isolates http-frontends via per-instance-handler"
+  :tags   (internal))
+
+(node 8.4
+  :cat    protocol
+  :term   frontend-health
+  :gloss  "surfaces frontend-liveness unless backend-url-set"
+  :tags   (internal))
+
+(node 8.5
+  :cat    constraint
+  :term   direction-coercion
+  :gloss  "maps direction-strings to interface-direction"
+  :tags   (internal))
+
+(node 8.6
+  :cat    constraint
+  :term   cli-adapter-backend-only
+  :gloss  "bounds cli-adapter to backend-direction"
+  :tags   (frozen))
+
+(node 8.7
+  :cat    mechanism
+  :term   pipe-adapter-binding
+  :gloss  "enables pipe-frontend-loop via set-process-binding"
+  :tags   (internal))
+
+(node 8.8
+  :cat    mechanism
+  :term   request-admission-limit
+  :gloss  "bounds in-flight-requests via admission-counter for each-frontend"
+  :tags   (safety))
+
+(node 9
+  :cat    mechanism
+  :term   contract-fixes
+  :gloss  "tracks operation-contracts via method-lists-and-scanner-coverage"
+  :tags   (internal))
+
+(node 9.1
+  :cat    mechanism
+  :term   multi-method-operations
+  :gloss  "tracks operation-methods via definition-order-lists"
+  :tags   (internal))
+
+(node 9.2
+  :cat    mechanism
+  :term   scanner-coverage
+  :gloss  "surfaces async-methods-and-serialize-names via capability-scanner"
+  :tags   (internal))
+
+(node 9.3
+  :cat    notation
+  :term   undeclared-unknown
+  :gloss  "maps undeclared-operations to unknown-meaning-not-checked"
+  :tags   (frozen))
+
+(node 9.4
+  :cat    strategy
+  :term   contract-docs-follow-code
+  :gloss  "maps contract-docs to code-as-coded"
+  :tags   (derived))
+
+(node 10
+  :cat    component
+  :term   workstream-x
+  :gloss  "contains examples-proof-and-docs from all-workstreams"
+  :tags   (derived))
+
+(node 10.1
+  :cat    metric
+  :term   example-proof
+  :gloss  "enforces example-runs via test-examples for every-example"
+  :tags   (derived))
+
+(node 10.2
+  :cat    strategy
+  :term   docs-reconciliation
+  :gloss  "maps stale-docs to code-at-cycle-end via decision-log"
+  :tags   (derived))
+
+(node 11
+  :cat    form
+  :term   packaging
+  :gloss  "exports hearthphoenix-command via wheel-and-sdist at version-0-3-0"
+  :tags   (external))
+
+(node 12
+  :cat    strategy
+  :term   testing-strategy
+  :gloss  "gates done via evidence-checked-by-second-party"
+  :tags   (safety))
+
+(node 12.1
+  :cat    constraint
+  :term   per-task-tests
+  :gloss  "enforces direct-test for every-normative-rule"
+  :tags   (frozen))
+
+(node 12.2
+  :cat    mechanism
+  :term   leak-guard
+  :gloss  "isolates test-processes via environment-marker at session-end"
+  :tags   (safety primitive))
+
+(node 12.3
+  :cat    metric
+  :term   suite-gates
+  :gloss  "gates release via three-green-runs-and-transport-matrix"
+  :tags   (safety))
+
+(node 12.4
+  :cat    role
+  :term   independent-verification
+  :gloss  "enforces second-party-rerun for every-work-unit"
+  :tags   (safety))
+
+(node 13
+  :cat    notation
+  :term   semantic-conventions
+  :gloss  "defines wire-health-time-signal-error-port-conventions from fleet-spec"
+  :tags   (frozen))
+
+(node 14
+  :cat    constraint
+  :term   scope
+  :gloss  "bounds cycle-work within sections-five-to-twelve"
+  :tags   (frozen))
+
+(node 15
+  :cat    strategy
+  :term   dag-phases
+  :gloss  "dispatches workstreams via four-phases from completion-dag"
+  :tags   (evolvable))
+
+(node 15.1
+  :cat    constraint
+  :term   file-ownership
+  :gloss  "isolates file-edits via one-owner-per-file-per-wave"
+  :tags   (frozen))
+
+(node 16
+  :cat    record
+  :term   decision-log
+  :gloss  "maps recon-items to one-decision-each"
+  :tags   (durable))
+
+(node 17
+  :cat    record
+  :term   open-questions
+  :gloss  "surfaces executor-decisions for owner-review"
+  :tags   (root evolvable))
+
+```
+
+## Dependencies
+
+Edge lists, read as: row depends on the listed nodes. `●` structural (the default when unmarked), `○` reference, `↗` forward reference. Each edge is stated exactly once.
+
+```
+;; section 2 edges
+;; 2 ← 1
+
+;; section 3 edges
+;; 3 ← 1
+
+;; section 4 edges
+;; 4 ← 1, 3
+
+;; section 5 edges
+;; 5 ← 2, 4
+;; 5.1 ← 5, ○2
+;; 5.2 ← 5.1, 3
+;; 5.2.1 ← 5.2
+;; 5.2.2 ← 5.2, 5.2.1
+;; 5.2.3 ← 5.2, 5.2.1
+;; 5.2.4 ← 5.2
+;; 5.2.5 ← 5.2
+;; 5.2.6 ← 5.2
+;; 5.2.7 ← 5.2
+;; 5.2.8 ← 5.2, 5.2.1
+;; 5.2.9 ← 5.2
+;; 5.2.10 ← 5.2
+;; 5.2.11 ← 5.2, 5.2.1
+;; 5.2.12 ← 5.2
+;; 5.2.13 ← 5.2, 5.2.1
+;; 5.2.14 ← 5.2
+;; 5.2.15 ← 5.2, 5.2.2
+;; 5.2.16 ← 5.2
+
+;; section 6 edges
+;; 6 ← 4
+;; 6.1 ← 6, 3
+;; 6.2 ← 6.1
+;; 6.3 ← 6
+
+;; section 7 edges
+;; 7 ← 4, 3, 5.2
+;; 7.1 ← 7
+;; 7.2 ← 7
+;; 7.3 ← 7
+;; 7.4 ← 7
+;; 7.5 ← 7
+;; 7.6 ← 7
+;; 7.7 ← 7
+;; 7.8 ← 7, 7.1
+;; 7.9 ← 7, 7.6
+;; 7.10 ← 7
+;; 7.11 ← 7
+
+;; section 8 edges
+;; 8 ← 4, 3, 7
+;; 8.1 ← 8
+;; 8.2 ← 8, 8.1
+;; 8.3 ← 8
+;; 8.4 ← 8, 8.3
+;; 8.5 ← 8
+;; 8.6 ← 8, 8.5
+;; 8.7 ← 8, 8.1, 8.5
+;; 8.8 ← 8
+
+;; section 9 edges
+;; 9 ← 4, 3
+;; 9.1 ← 9
+;; 9.2 ← 9
+;; 9.3 ← 9
+;; 9.4 ← 9, 9.3
+
+;; section 10 edges
+;; 10 ← 4
+;; 10.1 ← 10, 6.2, 8
+;; 10.2 ← 10, ↗16
+
+;; section 11 edges
+;; 11 ← 10, 5.1, 6.1
+
+;; section 12 edges
+;; 12 ← 4
+;; 12.1 ← 12
+;; 12.2 ← 12, 1
+;; 12.3 ← 12.2, 10.1, 11, 6.1, 7, ↗13
+;; 12.4 ← 12, 1
+
+;; section 13 edges
+;; 13 ← 3, 6.1, 7
+
+;; section 14 edges
+;; 14 ← 5, 6, 7, 8, 9, 10, 10.2, 11, 12, 12.1, 12.3, 12.4
+
+;; section 15 edges
+;; 15 ← 14, 4, 5.2, 10.2
+;; 15.1 ← 15
+
+;; section 16 edges
+;; 16 ← 3, 5.2, 6, 6.2, 6.3, 7, 8, 9, 10.1, 11, 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.2.13, 5.2.14, 5.2.15, 5.2.16, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 9.1, 9.2, 9.3, 9.4
+
+;; section 17 edges
+;; 17 ← 16, 15.1
+```
+
+## Integrity
+
+Computed by the generator and re-checked by `design_suite_check.py`.
+
+```
+;; integrity
+;; unsafe references .... 0        (must be 0)
+;; orphaned definitions . 0        (must be 0)
+;; circular dependencies  0        (must be 0)
+;; grammar violations ... 0        (must be 0)
+;; forward references ... 2        resolved by:
+;;   10.2 resolves at 16
+;;   12.3 resolves at 13
+;; category coverage .... 12 / 13
+;; tag coverage ......... 10 / 12
+```
+
+
+--1wzk3
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename="spec_v1.0.0.md"
+Content-Transfer-Encoding: 8bit
+X-Aimpack-Modified: 2026-12-22T03:58:25Z
+X-Aimpack-Checksum-SHA256: da9d6f7ac9de14f4aa5c50029f18e43aad46fd1fda6bfdca0926d5b1d0fdac84
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+# HearthPhoenix Completion Cycle: Design Spec (v1.0.0)
+
+Status: normative for mechanism. Intent is governed by `mission_v1.0.0.md`; if the two conflict, question the mission first, then fix this spec.
+Date: 2026-12-22. Base commit: `9c7344c` on `master`. Delivery branch: `claude/hearthphoenix-completion`.
+
+## 1. Key terms
+
+- **Worker**: a disposable child process run by a Supervisor; holds business logic.
+- **Supervisor**: `hearthphoenix.supervisor.Supervisor`; the policy authority for one worker (crash-loop limits, transactional update, rollback).
+- **Transport**: a parent-side client in `hearthphoenix/transports/` (`RestTransport`, `SocketTransport`, `FileTransport`, `PipeTransport`, `CliTransport`). `configure()` returns environment variables for the worker; `health_check(timeout)` asks the worker.
+- **Endpoint**: the worker-side counterpart of a transport, new in this cycle (§6.1). It answers the transport's wire protocol inside the worker process.
+- **Transport name**: the value of `HEARTH_PHOENIX_TRANSPORT` in a worker's environment. Values: `rest`, `socket`, `file`, `pipe`, `cli`, and the adapter names `http_adapter`, `socket_adapter`, `pipe_adapter`, `cli_adapter`.
+- **Lifecycle**: an object with the `WorkerLifecycle` interface (`spawn`, `kill`, `await_healthy`, `rollback_and_restart`); the seam where Supervisor meets process management.
+- **Bootstrap**: `hearthphoenix.bootstrap.Bootstrap`, a subreaper process that owns one daemon's process tree, reads commands from a FIFO and writes a state file.
+- **Daemon**: the process a Bootstrap runs (a worker, when a Supervisor uses `BootstrapLifecycle`).
+- **Generation**: integer number of a daemon incarnation for a service; +1 per daemon spawn; never decreases (fleet spec §6).
+- **Fleet**: `hearthphoenix.fleet.FleetManager` over a root directory with one run directory per service.
+- **Fleet spec**: `design/fleet-integration-cycle-design.md` at commit `272ff8d` (unchanged since; later commits touched other files only).
+- **Recon**: `NOTES/recon-log-2026-12-01.md`, whose "Contradictions" items are numbered 1 to 47 and cited here as R1 to R47. The 2026-12-22 verification found 43 confirmed, 1 partly confirmed (R9), 3 planning items unchecked (R42 to R44), and four further bugs, cited as N-A to N-D (§16).
+- **Wrapper**: `hearthphoenix.wrappers.DaemonWrapper` plus its `InterfaceRegistry`, `TranslationEngine` and adapters.
+- **Frontend / backend adapter**: an adapter instance whose `direction` is `FRONTEND` (accepts requests from clients) or `BACKEND` (talks to the wrapped daemon); `BIDIRECTIONAL` means both roles.
+- **Leak guard**: the test-session check in §12.2 that fails the run if any process started by the tests is still alive at the end.
+- **Self-graded / independently verified**: a result checked only by its author, versus re-run and reviewed by a second agent that did not write it (§12.4).
+
+## 2. Normative dependencies
+
+1. **Fleet spec** (`design/fleet-integration-cycle-design.md`, all sections) is incorporated by reference and is normative for Workstream F, except where §5.2 of this document amends it. On conflict, §5.2 wins; anything §5.2 does not mention stays as the fleet spec says.
+2. **AGENTS.md "Code Style and Conventions"** is normative for all new code (`from __future__ import annotations`, PEP 604 unions, docstrings on public APIs, stdlib only, module `logger`, relative intra-package imports).
+3. **Fleet DAG** (`design/fleet-integration-cycle-dag.json`) and its 26 work orders are prior art: their contracts and fixtures may be reused, but the DAG for this cycle (`design/completion/completion-dag.json`, §15) supersedes them.
+4. The recon is evidence, not normative. Every recon item has exactly one decision in §16.
+
+## 3. Prior art and lineage (observed substrate)
+
+What exists and is kept (verified by reading and by the 276-test baseline, 2 skipped without `pisces`; both skipped files pass, 16 tests, with the `Swordsman/pisces` checkout at commit `928b8fe` on `PYTHONPATH`):
+
+- Contract machinery (`contracts.py`): `Contract`, `precondition`/`postcondition`/`invariant` taking callables, `ContractViolationError`, `WorkerContract`, `@contract(Operation)`, `ContractVerifier`, `VerifiedContractCache`, `run_contract_verification`.
+- `capabilities.py` (AST scanner), `guarantees.py` (per-operation matrix, stateless `DowngradeEngine.apply`).
+- `snapshot.py` (entries named `<basename>.<YYYYMMDD-HHMMSS>` plus a `safe` symlink), `lifecycle.py`, `health.py` (`HealthStatus` with four values including `CRASH_LOOP`; `HealthResult(status, message, timestamp)`), `supervisor.py`.
+- Five parent-side transports with these observed wire protocols (kept unchanged; endpoints in §6 must speak them):
+
+| Transport | Worker must provide | Healthy when |
+|---|---|---|
+| `rest` | HTTP on `127.0.0.1:$HEARTH_PHOENIX_REST_PORT`; `GET /health`; `POST /shutdown` | HTTP status 200 |
+| `socket` | Unix stream socket at `$HEARTH_PHOENIX_SOCKET_PATH`; request line `{"action":"health"}` | reply JSON has `"status": "healthy"` |
+| `file` | JSON file at `$HEARTH_PHOENIX_HEARTBEAT_PATH` refreshed more often than the check timeout | mtime fresher than timeout and `"status": "ok"` |
+| `pipe` | JSON lines on stdin/stdout; request `{"action":"health"}` | reply JSON has `"status": "healthy"` |
+| `cli` | nothing (the supervisor runs its own health command) | command exits 0 |
+
+- Adapters' backend wire protocols (kept): HTTP `POST <backend_url>/invoke` with `{"action","payload"}` and `GET <backend_url>/health`; socket JSON line `{"action","payload"}` answered by `{"action","payload"}`, health line `{"action":"health"}` answered with `"status":"healthy"`; pipe JSON lines `{"action","payload"}`, health = any reply whose `action` is not `"error"`; CLI runs `cmd --health`.
+- Bootstrap, BootstrapHandle, FleetManager, procid, MCP schema/server as described in recon "The bootstrap interface, as coded"; the fleet spec changes them (§5).
+- Optional `pisces` (s-expression transforms), imported lazily; its tests run when importable.
+
+## 4. Architecture of the cycle
+
+Seven workstreams, each a queue in the DAG:
+
+| Id | Workstream | Section |
+|---|---|---|
+| T | Test infrastructure (leak guard, pytest config) | §12.2 |
+| W | Worker side: endpoints, `WorkerApp`, signals | §6 |
+| S | Supervisor and lifecycle fixes | §7 |
+| D | Daemon wrapper and adapters | §8 |
+| C | Contracts and capabilities | §9 |
+| F | Fleet integration cycle (fleet spec + amendments) | §5 |
+| X | Examples, end-to-end proof, docs reconciliation, packaging | §10, §11 |
+
+Dependencies: T first (every later test runs under the leak guard). W, S, D, C and F are independent of each other except where §15 lists an edge (F's lifecycle adoption needs S's lifecycle changes merged; D's pipe backend needs S5). X depends on all.
+
+```
+            T
+   ┌──┬────┼────┬──────┐
+   W  S    D    C      F(waves 1-4)
+   └──┴──┬─┴────┴──────┘
+         X: examples+e2e -> packaging -> docs (last)
+```
+
+## 5. Workstream F: fleet integration cycle
+
+### 5.1 Scope
+
+Everything in the fleet spec §§2 to 4.9, its testing strategy §5 (15 numbered scenarios plus the blanket rule), its conventions §6, and its out-of-scope list §7, as amended by §5.2.
+
+### 5.2 Amendments to the fleet spec
+
+#### 5.2.1 F0 Stop, exit and the consolidated state schema
+
+Resolves cold-read 1, 8, 10. Two distinct operations exist:
+  - FIFO `stop` takes the daemon down and keeps the bootstrap alive (status `stopped`), exactly as the fleet command × state matrix says. A later `spawn` or `restart` starts the daemon again.
+  - FIFO `exit` (new command; also triggered by SIGTERM/SIGINT to the bootstrap, fleet §4.1) group-kills the daemon if it runs, writes status `stopped`, and exits the bootstrap with code 0. `exit` honors `expect_generation` like the other commands.
+
+  API mapping: `BootstrapHandle.stop(expect_generation=None, wait=True, timeout=15.0)` sends `stop` and, when waiting, returns once the state file shows status `stopped`. New `BootstrapHandle.shutdown(wait=True, timeout=15.0)` sends `exit` and, when waiting, returns once the bootstrap process is gone (`bootstrap_alive()` false). Both raise `BootstrapError` on timeout for launched and attached handles alike, never `subprocess.TimeoutExpired`. `FleetManager.stop(name, keep_bootstrap: bool = False)` uses `shutdown` by default and `stop` when `keep_bootstrap` is true. `FleetManager.stop_all()` (emergency, unordered) and `FleetManager.shutdown()` (ordered, F11) use `shutdown`. `FleetManager.restart(name)` on a service whose bootstrap is dead resurrects it from the `meta.json` resurrection record (the same code path the health loop uses), so stop then restart works. `BootstrapProcessProxy.terminate()/kill()` use FIFO `stop` (the bootstrap must survive for the next `spawn`).
+
+  `state.json` schema for v0.3.0 (written only by the bootstrap, atomically; this replaces fleet §4.1's schema block and the current code's keys):
+
+  | Field | Type | Meaning |
+  |---|---|---|
+  | `bootstrap_pid` | int | pid of the bootstrap |
+  | `status` | `"running"`, `"held-dead"`, `"stopped"`, `"backoff"` | daemon status |
+  | `daemon` | object or null | `{"pid": int, "pgid": int, "start_jiffies": int or null, "generation": int}` of the current or last incarnation; null only before the first spawn |
+  | `generation` | int | same as `daemon.generation`; 0 before the first spawn (duplicated at top level for cheap reads) |
+  | `respawn` | `"auto"` or `"hold"` | respawn policy |
+  | `restarts` | int | always `generation - 1` once generation is at least 1, else 0 |
+  | `argv` | list of strings | the stored daemon argv (F2) |
+  | `config_hash` | string or null | opaque tag given at launch (F12) |
+  | `reaped` | list of ints | most recent 100 reaped pids |
+  | `last_exit` | object or null | `{"code": int or null, "signal": int or null, "at": float, "generation": int}` of the most recent daemon death, any mode, any cause |
+  | `held_exit` | object or null | equals `last_exit` while status is `held-dead`, else null |
+  | `respawn_at` | float or null | epoch time of the scheduled respawn while status is `backoff`, else null |
+  | `launch_env_hash` | string | sha256 hex of the sorted launch environment as JSON (fleet §4.3 env-fixity record, for diagnostics only; adoption compares `config_hash`, F12) |
+
+  Removed versus the current code: `daemon_pid`, `daemon_start` (moved into `daemon`), `spawned` (F2), `stopping`. Readers (`BootstrapHandle`, `FleetManager`, the proxy, the health loop) are updated in the same change; no back-compat shim (no external consumers).
+#### 5.2.2 F1 Auto-respawn backoff
+
+Fixes R2; resolves cold-read 5, 6. Only an unrequested daemon death counts: a death reaped while status is `running` and no commanded cycle (`restart`, `stop`, `exit`, or a CAS-guarded command from the daemon itself) is in progress. Commanded cycles respawn immediately and leave the counter unchanged. For an unrequested death in `auto` mode: the bootstrap group-kills the dead daemon's process group (fleet §3.1), then schedules the respawn after `delay = min(0.5 * 2**k, 30.0)` seconds, where `k` is the number of consecutive quick deaths including this one (a quick death means the daemon lived less than 10.0 s by `time.monotonic()`); a death that is not quick sets `k = 0`, so its delay is 0.5 s. While waiting, the bootstrap keeps serving FIFO commands and signals (the wait is the `select` timeout, never `sleep`), and the state file shows status `backoff` with `respawn_at` set. During backoff, `restart` and `spawn` spawn at once and cancel the wait; `stop` cancels the wait and records `stopped`; `exit` cancels and exits. An `execvp` failure (child exits 127) is an unrequested quick death like any other. The fleet status model (fleet §6) maps `backoff` to `error`.
+#### 5.2.3 F2 FIFO `spawn` semantics
+
+Fixes R3; resolves cold-read 9. `spawn` no longer forks an extra child alongside the daemon; the extra-child behavior and the `spawned` key are removed. `spawn` follows the fleet command × state matrix. When `spawn` actually starts a daemon and carries `"argv": [...]` (list of strings, whole line under 4096 bytes), that argv replaces the stored daemon argv (`state.json` `argv`) and is used by every later respawn of that bootstrap. A `spawn` that is a no-op (daemon already running, or generation mismatch) changes nothing, argv included. `BootstrapHandle.spawn(argv: list[str] | None = None, expect_generation: int | None = None, wait: bool = True, timeout: float = 10.0) -> int | None` returns the new incarnation's daemon pid when it waits and a daemon started, else `None`. Bootstrap resurrection uses `meta.json` `daemon_cmd`, so a custom argv does not survive the bootstrap's death; the docstring says so.
+#### 5.2.4 F3 Working directory
+
+Fixes R1 part. `BootstrapHandle.launch(..., cwd: str | Path | None = None)` and `FleetManager.launch(..., cwd: str | Path | None = None)` start the bootstrap in `cwd` (default: the caller's cwd, today's behavior); the daemon inherits it. `FleetManager` records `cwd` in `meta.json` (absolute path or `null`) as part of the resurrection record. Per-child environment stays as the fleet spec has it: fixed at launch, delta via `env`.
+#### 5.2.5 F4 Work-order hygiene
+
+Fixes R42, R44. In this cycle's DAG no two tasks in the same wave own the same file; tasks that edit one file are chained. `valid.selfrestart.e2e` depends on `mech.bootstrap.respawn-fifo-env`.
+#### 5.2.6 F5 Environment facts in work orders
+
+Fixes R45. Work orders state: the executor provides a venv at a stated path with the package installed editable and the `dev` extra; no `.venv` is tracked; optional `pisces` is used via `PYTHONPATH=/home/claude/pisces` when present.
+#### 5.2.7 F6 Malformed FIFO input
+
+A FIFO line that is not valid UTF-8, not valid JSON, not a JSON object, or 4096 bytes or longer is discarded with a warning; it never propagates out of `Bootstrap.run()`.
+#### 5.2.8 F7 Folded into F0
+
+F7 is folded into F0 (stop and shutdown timeouts raise `BootstrapError`).
+#### 5.2.9 F8 MCP schema details
+
+Fixes R41. `tool_from_callable` writes `"default": <value>` for every parameter whose default is JSON-serializable (`json.dumps` succeeds); non-serializable defaults are omitted. An unannotated parameter keeps the empty schema `{}` and is not an error: `hearthphoenix mcp MODULE:CLASS` must wrap arbitrary objects, and a schema-generation error would make unannotated code unservable. This rejects the work order's "schema-gen error" expectation.
+#### 5.2.10 F9 Pipe transport under a bootstrap.
+
+`BootstrapLifecycle.spawn(cmd, config)` raises `ValueError("pipe transports cannot run under a bootstrap")` when `config["HEARTH_PHOENIX_TRANSPORT"]` is `pipe` or `pipe_adapter`, because the bootstrap routes daemon stdio to `bootstrap.log`.
+#### 5.2.11 F10 Superseded incarnations are not crashes
+
+Resolves cold-read 19; amends fleet §4.3 "Supervisor's code does not change". `BootstrapProcessProxy` gains a read-only attribute `superseded: bool`, true when `poll()` reports exit only because the observed generation moved past the pinned one while a daemon is running. The Supervisor's monitor loop checks `getattr(proc, "superseded", False)`: when true it logs at INFO, records no crash, does not call `rollback_and_restart`, and calls `lifecycle.spawn(cmd, config)` (which takes the adoption attach path) to bind the new incarnation. Direct-Popen workers never set the attribute, so their behavior is unchanged.
+#### 5.2.12 F11 Ordered shutdown and policy owners
+
+Resolves cold-read 21. `FleetManager.shutdown()` moves every `hold`-mode service whose `owner.lock` names a live procid to the end of the order (after all other services, ascending priority among themselves), so a supervisor service stops before the worker it owns and never respawns it mid-shutdown. Docs also tell operators to give a supervisor service a lower priority number than its worker service.
+#### 5.2.13 F12 Adoption compares a config hash, not the environment
+
+Resolves cold-read 7. `BootstrapLifecycle` computes `config_hash = sha256(json.dumps(config, sort_keys=True))` over the transport `config` dict it was given (not the ambient environment) and passes it at launch: `BootstrapHandle.launch(..., config_hash: str | None = None)` forwards it as bootstrap CLI flag `--config-hash H`, which the bootstrap writes to `state.json`. Every adoption path (attach, held-dead or stopped spawn) first compares the stored `config_hash` with the new one; on mismatch the lifecycle shuts the bootstrap down (F0 `exit`) and launches a fresh one. Ambient environment differences between supervisor processes therefore never break zero-downtime adoption, and a changed transport config never attaches to a worker on the old settings.
+#### 5.2.14 F13 Owner-lock token
+
+Resolves cold-read 11. `owner.lock` holds `{"pid", "start_jiffies", "token"}` where `token` is a uuid4 hex generated per `BootstrapLifecycle` instance. A claim is refused when the recorded procid is alive and the token differs, even inside one process; it succeeds when the procid is dead (stale) or the token matches (re-claim by the same instance). `watch.lock` uses the same helper with a per-`FleetHealthLoop` token.
+#### 5.2.15 F14 Health loop and bootstrap backoff
+
+Resolves cold-read 4; amends fleet §4.5. For an `auto`-mode service: (a) while `state.json` status is `backoff`, the loop records `unhealthy` in `health.json` and issues no restart (the bootstrap is already handling it); (b) the loop counts crashes into its `CrashLoopDetector` as: each restart it issues, plus each generation increase it observes that it did not cause (an unrequested respawn), counting the generation delta; (c) on reaching the crash-loop threshold (3 in 600 s) the loop marks the service `degraded` and sends a CAS-guarded FIFO `stop`, so the bootstrap stops respawning; (d) the existing re-arm rule (any observed generation change while degraded clears it) then fires only on an operator `restart`/`spawn`, because a stopped daemon has no unrequested respawns. Grace after generation changes and counter resets stay as the fleet spec says.
+#### 5.2.16 F15 Interrupted updates
+
+Resolves cold-read 2, 3. `Supervisor.update()` writes an intent marker `update.intent` (JSON `{"source": str, "pid": int, "started_at": float}`, atomic) in the snapshot directory before it stops the old worker, and deletes it after the commit or rollback decision completes, on every exit path including exceptions. `Supervisor.start()` checks for the marker before spawning: if present and a safe snapshot exists, it calls `self.lifecycle.reset()`, restores the safe version over `worker_path`, deletes the marker, logs a WARNING, and then spawns. `WorkerLifecycle.reset()` is a new method, a no-op for direct workers; `BootstrapLifecycle.reset()` stops the daemon (CAS make-it-stop) if the bootstrap is alive, so the next `spawn` starts the restored code instead of attaching to an unvalidated incarnation. Worker-path replacement (update and rollback) for directories becomes atomic: copy into a sibling temp directory, rename the current target to `<name>.hp-prev`, rename the temp directory to the target, then delete `<name>.hp-prev`; files keep using `os.replace`.
+
+## 6. Workstream W: worker side
+
+### 6.1 Endpoints (new module `hearthphoenix/worker/endpoints.py`)
+
+```python
+HealthFn = Callable[[], HealthResult]
+MessageFn = Callable[[str, dict[str, Any]], dict[str, Any]]
+
+class WorkerEndpoint(ABC):
+    def start(self, health_fn: HealthFn, request_shutdown: Callable[[], None],
+              message_fn: MessageFn | None = None) -> None: ...   # returns after serving threads start
+    def stop(self) -> None: ...                                    # idempotent; releases sockets/files
+
+def endpoint_from_env(env: Mapping[str, str] | None = None) -> WorkerEndpoint: ...
+```
+
+`endpoint_from_env` reads `HEARTH_PHOENIX_TRANSPORT` (default `rest`) from `env` (default `os.environ`) and returns:
+
+| Transport name | Endpoint | Configuration read |
+|---|---|---|
+| `rest` | `HttpEndpoint` | host `127.0.0.1`, port `HEARTH_PHOENIX_REST_PORT` (default 9876) |
+| `http_adapter` | `HttpEndpoint` | host and port from the URL in `HEARTH_PHOENIX_HTTP_BACKEND_URL` when set, else host `HEARTH_PHOENIX_HTTP_HOST` (default `127.0.0.1`) and port `HEARTH_PHOENIX_HTTP_PORT` (default 9876) |
+| `socket`, `socket_adapter` | `SocketEndpoint` | Unix mode when `HEARTH_PHOENIX_SOCKET_PATH` is set; else TCP mode on `HEARTH_PHOENIX_SOCKET_HOST` (default `127.0.0.1`) and `HEARTH_PHOENIX_SOCKET_PORT`; neither set: `ValueError` |
+| `file` | `FileEndpoint` | `HEARTH_PHOENIX_HEARTBEAT_PATH` (required), `HEARTH_PHOENIX_HEARTBEAT_INTERVAL` (float s, default 1.0) |
+| `pipe`, `pipe_adapter` | `PipeEndpoint` | process stdin/stdout |
+| `cli`, `cli_adapter` | `NullEndpoint` | nothing |
+| anything else | `ValueError` naming the value and the accepted list | |
+
+Request semantics, identical across endpoints that carry requests:
+- **Health request** (`GET /health`; JSON line `{"action":"health"}`): call `health_fn()`. Reply body (JSON object): `{"action": "health", "status": "healthy"|"unhealthy"|"degraded"|"crash_loop", "message": str}` where `status` is `HealthStatus.value`. HTTP status 200 when HEALTHY, else 503.
+- **Shutdown request** (`POST /shutdown`; JSON line `{"action":"shutdown"}`): reply `{"action": "shutdown", "status": "shutting_down"}`, then call `request_shutdown()` after the reply is written.
+- **Message request** (`POST /invoke` with body `{"action","payload"}`; any other JSON line with an `action`): when `message_fn` is set, reply `{"action": "response", "payload": message_fn(action, payload)}`; when it raises, reply `{"action": "error", "payload": {"reason": str(exc)}}`; when unset, reply `{"action": "error", "payload": {"reason": "no_handler"}}`. HTTP status is 200 for every reply that is valid JSON, 400 for an unparseable body, 404 for an unknown path.
+- Malformed JSON lines get `{"action": "error", "payload": {"reason": "invalid_json"}}` and the connection or stream continues.
+
+Per endpoint:
+- `HttpEndpoint`: `http.server.ThreadingHTTPServer` with `daemon_threads = True` and `allow_reuse_address = True`, served from a daemon thread; logs through `logger`, never to stderr per request. `stop()` calls `shutdown()` and `server_close()`.
+- `SocketEndpoint`: in Unix mode removes a stale socket file before bind (TCP mode sets `SO_REUSEADDR`); accepts connections on a daemon thread; each connection handled on its own daemon thread, reading newline-delimited requests until EOF; `stop()` closes the listener and, in Unix mode, unlinks the path.
+- `FileEndpoint`: a daemon thread writes `{"status": "ok"|"unhealthy", "pid": int, "ts": float, "message": str}` atomically (temp file in the same directory, then `os.replace`) every interval; `"ok"` iff `health_fn()` is HEALTHY. Writes once synchronously inside `start()` so the first check after start can pass. `stop()` stops the thread and removes the file.
+- `PipeEndpoint`: on `start()`, duplicates file descriptor 1 for the protocol channel and then points descriptor 1 (and `sys.stdout`) at descriptor 2, so ordinary prints from the worker go to stderr and cannot corrupt the protocol. Reads `sys.stdin.buffer` line by line on a daemon thread; writes each reply as one line plus flush on the duplicated descriptor; EOF on stdin calls `request_shutdown()` (the supervisor closed the pipe).
+- `NullEndpoint`: does nothing.
+
+### 6.2 `WorkerApp` (`hearthphoenix/worker/app.py`)
+
+Public API (existing decorators kept; additions marked new):
+
+```python
+class WorkerApp:
+    def health_check(self, fn): ...        # fn() -> HealthResult | bool | dict | None
+    def run(self, fn): ...                 # fn() -> None, runs in the main thread
+    def shutdown(self, fn): ...            # fn() -> None, called at most once
+    def on_message(self, fn): ...          # new: fn(action: str, payload: dict) -> dict
+    @property
+    def stopping(self) -> threading.Event: ...   # new: set once shutdown begins
+    def start(self) -> NoReturn: ...
+```
+
+Health normalization (one function, unit-tested): `HealthResult` is used as is; `True`/`None` → HEALTHY; `False` → UNHEALTHY; a dict with key `status` → HEALTHY iff the value is `"ok"` or `"healthy"`, else UNHEALTHY, with the dict as JSON in `message`; a dict without `status` → HEALTHY; an exception → UNHEALTHY with the exception text. With no registered health function, health is HEALTHY with message `"ok"`. Regardless of any registered health function, once `stopping` is set every health result is UNHEALTHY with message `"stopping"`.
+
+`start()` sequence:
+1. Install SIGTERM and SIGINT handlers (main thread).
+2. `endpoint = endpoint_from_env()`; `endpoint.start(health, request_shutdown, message_fn)`.
+3. Raise `RuntimeError` if no `@run` function (after stopping the endpoint).
+4. Call the run function.
+5. On normal return: stop the endpoint, run the shutdown function if not yet run, `sys.exit(0)`. On an exception that is an instance of `Exception`: log it, stop the endpoint, run the shutdown function if not yet run, `sys.exit(1)`. `SystemExit` and `KeyboardInterrupt` are not caught as errors: the endpoint is stopped (in a `finally`) and the exit propagates with its own code, so a SIGTERM shutdown exits 0.
+
+Shutdown path: the signal handler sets `stopping`, runs the shutdown function once (exceptions logged, not raised), stops the endpoint, and raises `SystemExit(0)` in the main thread, which ends the run function. A remote shutdown request (`request_shutdown`) sends SIGTERM to the worker's own pid, so every shutdown takes the same path. A cooperative run function may instead poll `app.stopping`.
+
+The discarded-transport bug (R37, N-A) and the ignored-SIGTERM bug (R38) are fixed by this section; the adapter transport names (R32) are handled by §6.1.
+
+### 6.3 `install_graceful_shutdown(handler, timeout: float | None = None)` (`worker/signals.py`)
+
+Unchanged behavior when `timeout` is `None`. With a timeout, a daemon `threading.Timer` started in the signal handler calls `os._exit(1)` if the handler has not finished within `timeout` seconds (fixes R39 by implementing the documented forced termination as an option).
+
+## 7. Workstream S: supervisor and lifecycle
+
+### 7.1 S1 Operation lock
+
+Fixes R6. `Supervisor` gains `self._op_lock = threading.RLock()`. `start()`, `update()`, `stop()` and `reconfigure()` each hold it for their whole duration, so concurrent calls run one after another. The existing `self._lock` still guards state fields; lock order is always `_op_lock` then `_lock`. The monitor thread never takes `_op_lock` (it continues to skip work while state is `updated` or `rolling_back`). No lifecycle call (`spawn`, `kill`, `rollback_and_restart`, `reset`, `await_healthy`) and no transport hook is made while holding `_lock`; `_lock` is held only to read or write fields, because a `BootstrapLifecycle` call can block for seconds.
+### 7.2 S2 Every update result carries a health result
+
+Fixes N-B. `update()` always returns `{"success": bool, "action": str, "state": str, "health": HealthResult}`. Actions: `commit`; `rollback` (rollback healthy); `rollback-failed-recovered` (cold restart succeeded; `health` is the failed rollback result); `rollback-failed` (`health` is the failed rollback result). `state` is the supervisor's actual state after the call.
+### 7.3 S3 `update()` requires a worker path.
+
+`update()` raises `ValueError("update() requires worker_path")` when `worker_path` is `None`, before touching the running worker (today it would restart the unchanged command and report a misleading result).
+### 7.4 S4 `start(wait_healthy: bool = False, timeout: float = 10.0)`
+
+Fixes R5 by option. With `wait_healthy=True`, after spawning, `start()` waits through `lifecycle.await_healthy` with the configured health check (or the transport's); if unhealthy it stops the worker, resets to `cold`, and raises `RuntimeError` with the health message. Default behavior is unchanged.
+### 7.5 S5 Pipes for pipe transports
+
+Fixes R31. `WorkerLifecycle.spawn(cmd, config)` passes `stdin=subprocess.PIPE, stdout=subprocess.PIPE` (bytes mode, default buffering) when `config.get("HEARTH_PHOENIX_TRANSPORT")` is `pipe` or `pipe_adapter`; stderr follows `log_mode`. Otherwise unchanged.
+### 7.6 S6 Idempotent kill
+
+Fixes R15. `WorkerLifecycle.kill(proc, graceful_timeout)` returns `True` without signalling when `proc.poll()` is not `None`. The precondition that raised `ContractViolationError` is removed.
+### 7.7 S7 State names follow the code
+
+Decides R7 and R8: `cold`, `running`, `updated`, `rolling_back`, `degraded`, `unrecoverable`. Docs change, code does not.
+### 7.8 S8 No orphan worker after stop.
+
+`Supervisor.stop()` must leave no live worker even when called while the monitor thread is mid-restart: after joining the monitor thread, `stop()` re-checks `self._proc` and kills any worker started during the join.
+
+### 7.9 S9 Process groups for direct workers
+
+Resolves cold-read 20. `WorkerLifecycle.spawn` starts the worker with `start_new_session=True`; `WorkerLifecycle.kill` sends SIGTERM to the worker's process group (`os.killpg(proc.pid, ...)`), waits `graceful_timeout`, then SIGKILL to the group, and treats `ProcessLookupError` as already gone. A worker's own helper processes therefore never outlive a hotswap.
+### 7.10 S10 Log handle hygiene
+
+Resolves cold-read 24. With `log_mode="file"`, `spawn` closes its copy of the log file handle right after `Popen` returns.
+### 7.11 S11 Transport parser tolerance
+
+Part of §13. `FileTransport`, `SocketTransport` and `PipeTransport` treat `"ok"` and `"healthy"` as healthy. `RestTransport.health_check` catches `urllib.error.HTTPError` before `URLError`: it parses the JSON body when possible, maps its `status` to `HealthStatus` (unknown values map to UNHEALTHY), keeps `message` from the body, and leaves the transport marked connected, because the worker answered.
+## 8. Workstream D: daemon wrapper and adapters
+
+### 8.1 D1 Default lifecycle
+
+Fixes R23, N-C. `DaemonWrapper.__init__` gains `manage_daemon: bool = True`. When `manage_daemon` is true and `lifecycle` is `None`, the wrapper creates `WorkerLifecycle()`. When false, no daemon is started or killed (attach to an external daemon) and state is driven by backend health alone (D2). `Supervisor.wrap_daemon(...)` therefore produces a wrapper that starts its daemon.
+### 8.2 D2 Backend health drives state
+
+Fixes R24, R25; matches AGENTS key decision 2. The monitor thread runs whenever the wrapper is started (also with `manage_daemon=False`). Every `health_interval` seconds (constructor param, default 5.0) it evaluates backend health: the custom `health_check` if given, else `backend.health_check(timeout=2.0)`. After `unhealthy_threshold` (default 3) consecutive non-HEALTHY results the state becomes `degraded`; the first HEALTHY result returns it to `running`. Daemon death handling (restart, crash loop, `unrecoverable`) is unchanged and takes precedence; `unrecoverable` is never left automatically. `status()` keeps its current keys and adds `consecutive_health_failures`.
+### 8.3 D3 HTTP adapter server
+
+Fixes R27, R28. `HttpAdapter` frontends use `ThreadingHTTPServer` (`daemon_threads = True`) and a handler subclass created per adapter instance (`type(f"_Handler_{id(self)}", (_RequestHandler,), {"adapter": self})`), so two frontends in one process each answer only their own requests.
+### 8.4 D4 Frontend health
+
+Fixes N-D. `GET /health` on an HTTP frontend reports backend health only when that adapter has a `backend_url`; otherwise it reports the frontend's own liveness: 200 with `{"status": "healthy", "message": "frontend running"}`.
+### 8.5 D5 Direction coercion
+
+Fixes R33 in code as well as docs. Every adapter constructor accepts `InterfaceDirection` or its string value (`"frontend"`, `"backend"`, `"bidirectional"`); strings are converted with `InterfaceDirection(value)`; any other value raises `ValueError`.
+### 8.6 D6 CLI adapter is backend-only
+
+Fixes R30 part. `CliAdapter`'s default direction becomes `BACKEND`; constructing it with `FRONTEND` or `BIDIRECTIONAL` raises `ValueError("CliAdapter supports BACKEND only")`. The `NOT_IMPLEMENTED` frontend path is removed.
+### 8.7 D7 Pipe adapter frontend and backend binding
+
+Fixes R30 part, R31 part. `PipeAdapter`'s default direction becomes `BACKEND`. With `FRONTEND` or `BIDIRECTIONAL`, `start()` begins a frontend loop on a daemon thread that reads JSON lines `{"action","payload"}` from `in_stream` and writes `{"action","payload"}` reply lines to `out_stream` (constructor params, defaults `sys.stdin.buffer` and `sys.stdout.buffer`), calling the registered request handler; EOF ends the loop. `DaemonWrapper.start()` calls `backend.set_process(proc)` after spawning when the backend has `set_process`, and does the same after each restart.
+### 8.8 D8 Request admission limit
+
+Fixes R29. `InterfaceRegistry` wraps each frontend's request handler with an in-flight counter whose capacity is the `queue_size` passed to `InterfaceRegistry.register(adapter, queue_size=100)` for that frontend. A request arriving while `capacity` requests are in flight is rejected at once with `Message(action="error", payload={"reason": "queue_overflow"}, metadata={"source": name, "error_code": "QUEUE_OVERFLOW"})` and counted; `InterfaceRegistry.overflow_count(name) -> int` reports the count. `BoundedQueue` and `enqueue_request` stay for API compatibility. Docs describe the behavior as "rejects new requests at capacity", not FIFO eviction, because in-flight synchronous requests cannot be evicted.
+
+## 9. Workstream C: contracts and capabilities
+
+### 9.1 C1 Several methods per operation
+
+Fixes R11. `WorkerContract._contracts` becomes `dict[Operation, list[Callable]]`, filled in definition order by walking the class MRO from base to subclass and each class's `__dict__` in order (a subclass method with the same name replaces the inherited one in place). `get_contract(op)` returns the first bound method (unchanged signature); new `get_contracts(op) -> list[Callable]` returns all bound methods. Discovery reports each operation label once. An operation is verified only if every registered method passes its existing per-method verification.
+### 9.2 C2 Scanner coverage
+
+Fixes R13. Everywhere the capability scanner accepts `ast.FunctionDef` it also accepts `ast.AsyncFunctionDef`. `serialize`/`deserialize` are recognized as `STATE_SERIALIZATION` method names in addition to the existing names.
+### 9.3 C3 Undeclared operations stay `UNKNOWN`
+
+Decides R10. `UNKNOWN` means "not checked", which is the truth for an operation the worker did not declare and the verifier did not test. Docs, API.md and `NOTES/contract_integration_tests.md` change; code and `tests/integration/test_contract_integration.py` keep `UNKNOWN`, and that test's comment changes from "implementation behavior" to a statement of this decision.
+### 9.4 C4 Docs follow code
+
+for R9 (missing health/hotswap capability gives `UNKNOWN`), R12 (`DowngradeEngine.apply`, failure names `health_500` and `crash_during_transfer` as coded), R14 (crash loop at `>= threshold`), R19 (predicates are callables), R20 (`VerificationReport` fields as coded).
+
+## 10. Workstream X: examples, end-to-end proof, docs
+
+### 10.1 Examples
+
+Every file in `examples/` is exercised by `tests/integration/test_examples.py`:
+- Worker examples meant to run forever (`standalone_worker.py`, `http_worker.py`, `contract_worker.py`) are launched as subprocesses with an explicit transport environment, must pass a health check through the matching parent-side transport within 10 s, and must exit with code 0 within 5 s of SIGTERM.
+- Self-contained demos (`supervised_hotswap.py`, `daemon_wrapper_example.py`) must exit 0 within 60 s with no stray process. `supervised_hotswap.py` must show a committed healthy update and a rolled-back unhealthy update. `daemon_wrapper_example.py` reads status as a dict (fixes R34) and uses enum directions.
+- `examples/self_restart_daemon.py` is added per fleet spec §4.8.
+- Examples use only documented, existing API (fixes R17: `HealthResult(status, message)`, no `details`/`latency`).
+
+### 10.2 Documentation reconciliation
+
+One task, run last, rewrites every stale statement found by the recon so the docs describe the code at cycle end: `AGENTS.md` (module inventory, status, env vars, CLI, principles, the logging-location change of fleet §4.1), `README.md`, `readme-docs/API.md`, `USAGE.md`, `ARCHITECTURE.md`, `PLAN.md` and `PHASE2_CHECKLIST.md` status notes (the checklist's string `@contract("stop")` example is corrected to `@contract(Operation.STOP)`), `design/bootstrap-subreaper-design.md` addendum, `NOTES/open_questions_resolved.md`, and a one-line "historical backup, not maintained" header on `readme-docs-backup/README.md`. Every docs row of §16 is covered. Every code sample in `README.md` and `readme-docs/*.md` that is marked runnable is extracted and executed by `tests/test_docs_examples.py` (blocks fenced as ```python that start with the comment `# doctest: run`); other blocks are illustrative and say so.
+
+## 11. Workstream X (cont.): packaging and release
+
+- Version `0.3.0` (minor bump required by fleet spec §4.6).
+- `[project.scripts] hearthphoenix = "hearthphoenix.cli:main"`; `hearthphoenix/__main__.py`.
+- `dev` extra: `pytest>=7.0`, `pytest-asyncio>=0.21`, `pytest-timeout>=2.1`, `build>=1.0`.
+- `[tool.pytest.ini_options]`: `timeout = 300`, `asyncio_default_fixture_loop_scope = "function"`, existing `slow` marker.
+- `[tool.hatch.build.targets.sdist] include = ["hearthphoenix", "tests", "examples", "readme-docs", "README.md", "AGENTS.md", "pyproject.toml"]`, so the sdist never touches the dangling `agent-residents/` symlinks.
+- No `pisces` extra (it is not on PyPI); docs state how to use it from a source checkout and that the tested commit is `928b8fe` (pisces 0.1.0).
+- Release check (`tests/integration/test_packaging.py`, marked `slow`): build wheel and sdist into a temp dir with `python -m build`, install the wheel into a fresh venv created with `--system-site-packages` off, run `hearthphoenix --help`, `python -m hearthphoenix --help`, and import every name in `hearthphoenix.__all__`. Skips (not fails) when the network blocks building isolated environments, and says so in the skip reason; the executor then runs the same check with `--no-isolation`.
+- `tests/test_package_surface.py` asserts the new public names (fleet §4.9a plus `WorkerEndpoint`, `endpoint_from_env`) are exported.
+
+## 12. Testing strategy and verification gates
+
+### 12.1 Per task
+Each implementation task ships its own tests (unit tests, plus integration tests under `tests/integration/` for anything that spawns processes). Contract fixtures in the DAG are run as tests. Every normative rule in §§5 to 11 has at least one direct test in its owning task (the fleet spec's blanket rule extended to this spec).
+
+### 12.2 Leak guard (task T)
+`tests/conftest.py` (new, repo-wide):
+- At session start, set `os.environ["HEARTH_PHOENIX_TEST_RUN"] = <uuid4 hex>`; every process the tests start inherits it, including processes in new sessions.
+- At session end, scan `/proc/*/environ` (Linux) for that marker, excluding the pytest process itself. Any match is a leak: kill it (SIGKILL to its process group when it leads one, else the pid), and fail the session with the list of leaked pids and command lines. On non-Linux the guard is a no-op.
+- Merge, not replace, the existing `tests/integration/conftest.py` behavior.
+
+### 12.3 Whole-suite gates (executor)
+1. `python -m pytest` green with the leak guard active, three consecutive full runs (flake check), plus one run with `PYTHONPATH` including the pisces checkout so the s-expression tests run.
+2. All examples pass (§10.1); packaging check passes (§11).
+3. The supervised hotswap scenario (commit and rollback) runs through each of the five transports in `tests/integration/test_transport_matrix.py` (new, owned by the W chunk's integration task): one healthy update commits, one unhealthy update rolls back, per transport. Fixture convention: each worker version is a `WorkerApp` script whose health function returns its version's health (v1 and v2 healthy, v3 unhealthy). For `cli`, the supervisor's `CliTransport` health command is `[sys.executable, "-c", <read the file the worker writes at $HP_TEST_HEALTH_FILE and exit 0 iff it says ok>]`, and each worker version writes `ok` or `bad` to that file at startup. The same test also proves no stray process remains per transport (leak guard).
+
+### 12.4 Independent verification
+- After each worker reports done, a verifier agent that did not write the code re-runs that task's tests and reviews the diff against its work order; it reports pass/fail with evidence. Disagreement goes back to the worker, never fixed by the verifier.
+- For the high-risk chunks (bootstrap mechanism, lifecycle adoption, worker endpoints, wrapper admission/health), an adversarial tester writes extra tests from the work order's contract alone, without reading the implementation.
+- A final code review of the whole diff (correctness focus) runs before the PR is opened.
+- The final report states which results are independently verified and which are self-graded only.
+
+## 13. Semantic conventions
+
+All of fleet spec §6, plus:
+- **Wire formats**: as in §3 and §6.1; replies are single-line JSON objects terminated by `\n`, UTF-8.
+- **Health vocabulary**: `HealthStatus` values `healthy`, `degraded`, `unhealthy`, `crash_loop` on the wire; the file heartbeat alone uses `"ok"` for healthy (observed protocol); parsers on the parent side accept both `"ok"` and `"healthy"` as healthy (S-chunk change to `FileTransport`, `SocketTransport`, `PipeTransport` parsing; small and backward compatible).
+- **Times**: durations are float seconds; deadlines use `time.monotonic()`; persisted timestamps are `time.time()` epoch floats.
+- **Signals**: graceful stop is SIGTERM, then SIGKILL after the stated grace period; exit code 0 for a requested shutdown.
+- **Errors**: invalid arguments raise `ValueError`; bootstrap and fleet operational failures raise `BootstrapError`; contract violations raise `ContractViolationError`. Error messages name the offending value.
+- **Ports**: tests never assume 9876 is free. Where the API takes a port the supervisor must know in advance (REST, `http_adapter`), tests get one from a shared helper `tests/helpers.py::free_port()` that binds a probe socket to port 0, reads the port and closes it (the small reuse race is accepted); where an API can bind port 0 itself and report the result (adapter frontends), tests use 0.
+
+## 14. Scope
+
+IS: everything in §§5 to 12.
+IS NOT: fleet spec §7 out-of-scope items; continuous-integration configuration (would spend the owner's CI minutes; offered separately); adding a LICENSE file (legal text is the owner's call; `pyproject.toml` already declares MIT); changing `agent-residents/` (owner's records); updating the copy of this package inside the sync-swords plugin repo (separate repository; the report says the copy will be stale); Windows/macOS work.
+
+## 15. Implementation phases and DAG
+
+DAG file: `design/completion/completion-dag.json`, mode `validated`, assembled from this spec and the fleet DAG (fleet task ids, contracts and fixtures reused where unchanged). Work orders in `design/completion/work-orders/`.
+
+Order:
+1. **Phase 1**: T.
+2. **Phase 2** (parallel): W, S, D, C, and fleet waves 1 to 2; then fleet waves 3 to 4. Edges: fleet `mech.lifecycle.proxy` and `mech.lifecycle.adoption` depend on S5 and S6 (lifecycle.py); D7's DaemonWrapper binding depends on S5; F9 lives in `mech.lifecycle.adoption`; F0's bootstrap side, F1, F2, F6 and F12's `--config-hash` flag live in the `mech.bootstrap.*` chain on `bootstrap.py`; F0's handle side, F3 and F12's `launch(config_hash=)` in `mech.handle.cas-api`; F0's fleet side, F3's `meta.json` field and F11 in the `svc.fleet.*` chain on `fleet.py`; F8 in `svc.herd.method-schemas`; F10, F12's comparison, F13 and F15's `BootstrapLifecycle.reset()` in the `mech.lifecycle.*` chain; F15's Supervisor side and `WorkerLifecycle.reset()` in the S chunk (S owns `supervisor.py` and `lifecycle.py`; F10's monitor-loop change is made by S as well, against the proxy attribute contract); F14 in `svc.health.policy`.
+3. **Phase 3**: transport matrix test (needs W and S), examples (needs W, S, D, F), packaging (needs F's CLI).
+4. **Phase 4**: docs reconciliation (needs everything).
+
+### 15.1 File ownership by workstream (for assembly; one owner per file per wave)
+- W: `hearthphoenix/worker/*`, `tests/test_worker_*.py`, `tests/integration/test_transport_matrix.py`.
+- S: `hearthphoenix/supervisor.py`, `hearthphoenix/lifecycle.py`, `hearthphoenix/transports/*` (parser tolerance only), `tests/test_supervisor*.py`, `tests/test_lifecycle*.py`, `tests/test_transports/*`.
+- D: `hearthphoenix/wrappers/daemon_wrapper.py`, `interface_registry.py`, `adapters/*`, their tests.
+- C: `hearthphoenix/contracts.py`, `capabilities.py`, `tests/test_contracts*.py`, `tests/test_capabilities*.py`, `tests/integration/test_contract_integration.py` (comment only).
+- F: the files named in the fleet work orders, re-split per F4.
+- T: `tests/conftest.py`, `pyproject.toml` pytest section.
+- X: `examples/*`, `tests/integration/test_examples.py`, `tests/integration/test_packaging.py`, `tests/test_docs_examples.py`, docs files, `pyproject.toml` project/build sections (after T's edit).
+- `hearthphoenix/__init__.py`: one owner per wave; the packaging task does the final export pass.
+
+## 16. Decision log for audited items
+
+| Item | Decision | Where |
+|---|---|---|
+| R1 | Env fixed at launch with `env` delta (fleet); add `cwd` | F3 |
+| R2 | Backoff on auto respawn | F1 |
+| R3 | Extra-child spawn removed | F2 |
+| R4 | Group kill and signal handling per fleet | fleet §3.1, §4.1 |
+| R5 | Optional `wait_healthy`; docs | S4, §10.2 |
+| R6 | Operation lock | S1 |
+| R7, R8 | Docs follow code state names | S7 |
+| R9 | Docs: UNKNOWN for missing health/hotswap | C4 |
+| R10 | Keep UNKNOWN | C3 |
+| R11 | List of methods per operation | C1 |
+| R12 | Docs follow code | C4 |
+| R13 | Async defs, extra names | C2 |
+| R14 | Docs: `>=` | C4 |
+| R15 | Idempotent kill | S6 |
+| R16 | Docs: constant interval | §10.2 |
+| R17 | Docs and examples use real fields | §10.1 |
+| R18 | Docs: four statuses | §10.2 |
+| R19, R20 | Docs follow code | C4 |
+| R21 | Docs: snapshot naming and errors as coded | §10.2 |
+| R22 | Docs: `wrap_worker` uses `FileTransport` unless given one | §10.2 |
+| R23 | Default lifecycle | D1 |
+| R24, R25 | Backend health drives state | D2 |
+| R26 | Docs: `cold` | §10.2 |
+| R27, R28 | Threading server, per-instance handler | D3 |
+| R29 | Admission limit | D8 |
+| R30 | CLI backend-only; pipe frontend implemented | D6, D7 |
+| R31 | Pipes in spawn; wrapper binds pipe backend | S5, D7 |
+| R32 | Adapter names mapped to endpoints | §6.1 |
+| R33 | Coerce strings; docs use enums | D5 |
+| R34 | Example fixed | §10.1 |
+| R35 | Docs: real env names | §10.2 |
+| R36 | Docs: transports are clients; worker endpoints serve | §6.1, §10.2 |
+| R37, N-A | Worker serves health | §6 |
+| R38 | Worker exits on SIGTERM | §6.2 |
+| R39 | Optional timeout | §6.3 |
+| R40 | Fleet extensions | fleet §4.4 |
+| R41 | Defaults emitted; unannotated allowed | F8 |
+| R42, R44 | Ownership and wave fixes | F4 |
+| R43 | Old allocations are history; this cycle executes with its own workers | §15 |
+| R45 | Work-order environment facts | F5 |
+| R46 | No pisces extra; documented | §11 |
+| R47 | Every example tested | §10.1 |
+| N-B | Health always present | S2 |
+| N-C | Default lifecycle | D1 |
+| N-D | Frontend own liveness | D4 |
+| Bootstrap malformed input | Discard | F6 |
+| Handle stop exception type | `BootstrapError` | F0 |
+| Stale docs (recon "Stale" list) | Rewritten | §10.2 |
+| Cold-read findings 1 to 24 (`_cold_read_findings.md`) | F0, F1, F2, F10 to F15, S1, S9 to S11, §6.1, §6.2, D8, §12.3, §13 | §5.2, §6 to §13 |
+
+## 17. Open questions
+
+All decisions required to begin implementation have been resolved. Open questions will emerge from the first test run. They always do.
+
+Decisions made by the executor in the owner's absence, flagged for the owner's review in the final report: keeping `UNKNOWN` for undeclared operations (C3); backend health driving wrapper state (D2); the default directions of `PipeAdapter` and `CliAdapter` becoming `BACKEND` (D6, D7); FIFO `stop` keeping the bootstrap alive with a separate `exit` command (F0); the health loop stopping a crash-looping auto service (F14); the update intent marker and restore-on-start (F15); direct workers in their own process group (S9).
+
+
+--1wzk3
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename="walkthrough_companion_v1.0.0.md"
+Content-Transfer-Encoding: 8bit
+X-Aimpack-Modified: 2026-12-22T03:58:25Z
+X-Aimpack-Checksum-SHA256: 55457d103ea716cdca9c63622b7a5a079ba519c031b1885ff493fcfc34db8a00
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+# Walkthrough companion (v1.0.0)
+
+Structural companion to `walkthrough_v1.0.0.md`. Non-normative; validates its source. Node IDs match the source's section numbers. Format: `design_suite_companion.md` (taskdagger).
+
+Each node carries `:corresponds-to` (the spec section it mirrors) and `:validates` (what it confirms is consistent with that section). The walkthrough's dependency structure mirrors the spec's, so the edge lists are the same. The unnumbered overview section introduces no mechanism and has no node.
+
+## Nodes
+
+```
+(node 1
+  :cat    notation
+  :term   plain-key-terms
+  :gloss  "defines plain-key-terms for non-specialist-programmer"
+  :corresponds-to 1
+  :validates "validates key terms match in meaning"
+  :tags   (primitive frozen))
+
+(node 2
+  :cat    constraint
+  :term   plain-dependencies
+  :gloss  "maps outside-documents to precedence-order"
+  :corresponds-to 2
+  :validates "validates precedence and amendment count F0 to F15 match"
+  :tags   (external frozen))
+
+(node 3
+  :cat    model
+  :term   plain-substrate
+  :gloss  "maps kept-library to wire-formats"
+  :corresponds-to 3
+  :validates "validates transport and adapter wire formats match, socket TCP mode included"
+  :tags   (external durable))
+
+(node 4
+  :cat    model
+  :term   plain-architecture
+  :gloss  "maps seven-streams to dependency-order"
+  :corresponds-to 4
+  :validates "validates streams and cross-stream edges match"
+  :tags   (derived))
+
+(node 5
+  :cat    component
+  :term   plain-fleet-stream
+  :gloss  "contains fleet-explanation within workstream-f"
+  :corresponds-to 5
+  :validates "validates fleet workstream framing matches"
+  :tags   (derived))
+
+(node 5.1
+  :cat    constraint
+  :term   plain-fleet-design
+  :gloss  "maps fleet-mechanisms to analogies"
+  :corresponds-to 5.1
+  :validates "validates hold mode, proxy, superseded flag, adoption by config hash, owner token, state schema, stop versus exit, health loop match"
+  :tags   (external))
+
+(node 5.2
+  :cat    model
+  :term   plain-amendments
+  :gloss  "maps amendments-f0-to-f15 to reasons"
+  :corresponds-to 5.2
+  :validates "validates every amendment F0 to F15 is explained with its rule"
+  :tags   (frozen safety))
+
+(node 5.2.1
+  :cat    record
+  :term   plain-stop-exit-state-schema
+  :gloss  "defines state-json-schema via stop-versus-exit for bootstrap-handle"
+  :corresponds-to 5.2.1
+  :validates "validates rule 5.2.1 is explained consistently with spec 5.2.1"
+  :tags   (frozen safety durable))
+
+(node 5.2.2
+  :cat    mechanism
+  :term   plain-auto-respawn-backoff
+  :gloss  "bounds respawn-rate via exponential-delay when unrequested-quick-death"
+  :corresponds-to 5.2.2
+  :validates "validates rule 5.2.2 is explained consistently with spec 5.2.2"
+  :tags   (safety))
+
+(node 5.2.3
+  :cat    protocol
+  :term   plain-fifo-spawn-semantics
+  :gloss  "constrains fifo-spawn via command-state-matrix for argv-replacement"
+  :corresponds-to 5.2.3
+  :validates "validates rule 5.2.3 is explained consistently with spec 5.2.3"
+  :tags   (frozen))
+
+(node 5.2.4
+  :cat    constraint
+  :term   plain-bootstrap-cwd
+  :gloss  "provides working-directory to daemon via launch-cwd"
+  :corresponds-to 5.2.4
+  :validates "validates rule 5.2.4 is explained consistently with spec 5.2.4"
+  :tags   (optional))
+
+(node 5.2.5
+  :cat    constraint
+  :term   plain-work-order-hygiene
+  :gloss  "isolates file-edits within dag-wave"
+  :corresponds-to 5.2.5
+  :validates "validates rule 5.2.5 is explained consistently with spec 5.2.5"
+  :tags   (internal))
+
+(node 5.2.6
+  :cat    constraint
+  :term   plain-work-order-environment
+  :gloss  "defines executor-environment for work-orders"
+  :corresponds-to 5.2.6
+  :validates "validates rule 5.2.6 is explained consistently with spec 5.2.6"
+  :tags   (external))
+
+(node 5.2.7
+  :cat    invariant
+  :term   plain-malformed-fifo-input
+  :gloss  "bounds fifo-input via discard-with-warning unless valid-json-object"
+  :corresponds-to 5.2.7
+  :validates "validates rule 5.2.7 is explained consistently with spec 5.2.7"
+  :tags   (safety))
+
+(node 5.2.8
+  :cat    constraint
+  :term   plain-timeout-errors-folded
+  :gloss  "maps stop-timeouts to bootstrap-error via stop-exit-state-schema"
+  :corresponds-to 5.2.8
+  :validates "validates rule 5.2.8 is explained consistently with spec 5.2.8"
+  :tags   (derived))
+
+(node 5.2.9
+  :cat    form
+  :term   plain-mcp-schema-details
+  :gloss  "exports parameter-defaults via tool-from-callable unless not-json-serializable"
+  :corresponds-to 5.2.9
+  :validates "validates rule 5.2.9 is explained consistently with spec 5.2.9"
+  :tags   (external))
+
+(node 5.2.10
+  :cat    invariant
+  :term   plain-no-pipe-under-bootstrap
+  :gloss  "gates pipe-transports at bootstrap-lifecycle-spawn"
+  :corresponds-to 5.2.10
+  :validates "validates rule 5.2.10 is explained consistently with spec 5.2.10"
+  :tags   (safety))
+
+(node 5.2.11
+  :cat    mechanism
+  :term   plain-superseded-not-crash
+  :gloss  "isolates superseded-incarnation from crash-count via proxy-superseded-flag"
+  :corresponds-to 5.2.11
+  :validates "validates rule 5.2.11 is explained consistently with spec 5.2.11"
+  :tags   (safety))
+
+(node 5.2.12
+  :cat    strategy
+  :term   plain-ordered-shutdown-owners
+  :gloss  "serializes fleet-shutdown via owned-hold-services-last"
+  :corresponds-to 5.2.12
+  :validates "validates rule 5.2.12 is explained consistently with spec 5.2.12"
+  :tags   (safety))
+
+(node 5.2.13
+  :cat    mechanism
+  :term   plain-adoption-config-hash
+  :gloss  "gates adoption via config-hash-comparison unless hash-mismatch"
+  :corresponds-to 5.2.13
+  :validates "validates rule 5.2.13 is explained consistently with spec 5.2.13"
+  :tags   (safety))
+
+(node 5.2.14
+  :cat    mechanism
+  :term   plain-owner-lock-token
+  :gloss  "isolates owner-lock-claims via per-instance-token"
+  :corresponds-to 5.2.14
+  :validates "validates rule 5.2.14 is explained consistently with spec 5.2.14"
+  :tags   (safety))
+
+(node 5.2.15
+  :cat    mechanism
+  :term   plain-health-loop-backoff
+  :gloss  "gates health-loop-restarts via backoff-status-and-crash-count"
+  :corresponds-to 5.2.15
+  :validates "validates rule 5.2.15 is explained consistently with spec 5.2.15"
+  :tags   (safety))
+
+(node 5.2.16
+  :cat    mechanism
+  :term   plain-interrupted-updates
+  :gloss  "journals update-intent via intent-marker for restore-on-start"
+  :corresponds-to 5.2.16
+  :validates "validates rule 5.2.16 is explained consistently with spec 5.2.16"
+  :tags   (safety durable))
+
+(node 6
+  :cat    component
+  :term   plain-worker-stream
+  :gloss  "contains worker-explanation within workstream-w"
+  :corresponds-to 6
+  :validates "validates worker workstream framing matches"
+  :tags   (derived))
+
+(node 6.1
+  :cat    model
+  :term   plain-endpoints
+  :gloss  "maps transport-names to endpoints"
+  :corresponds-to 6.1
+  :validates "validates endpoint table, request semantics and per-endpoint behavior match"
+  :tags   (primitive internal))
+
+(node 6.2
+  :cat    model
+  :term   plain-worker-app
+  :gloss  "maps worker-app-lifecycle to shutdown-path"
+  :corresponds-to 6.2
+  :validates "validates health normalization, stopping override, exit codes match"
+  :tags   (safety internal))
+
+(node 6.3
+  :cat    model
+  :term   plain-shutdown-timeout
+  :gloss  "maps forced-exit-timer to documented-promise"
+  :corresponds-to 6.3
+  :validates "validates timeout behavior matches"
+  :tags   (optional))
+
+(node 7
+  :cat    model
+  :term   plain-supervisor-fixes
+  :gloss  "maps s1-to-s11 to reasons"
+  :corresponds-to 7
+  :validates "validates S1 to S11 plus supervisor sides of F10 and F15 match"
+  :tags   (safety))
+
+(node 7.1
+  :cat    invariant
+  :term   plain-operation-lock
+  :gloss  "serializes supervisor-operations via reentrant-op-lock"
+  :corresponds-to 7.1
+  :validates "validates rule 7.1 is explained consistently with spec 7.1"
+  :tags   (safety))
+
+(node 7.2
+  :cat    form
+  :term   plain-update-health-result
+  :gloss  "defines update-result via health-result for every-update"
+  :corresponds-to 7.2
+  :validates "validates rule 7.2 is explained consistently with spec 7.2"
+  :tags   (frozen))
+
+(node 7.3
+  :cat    invariant
+  :term   plain-update-requires-path
+  :gloss  "gates update when worker-path-missing"
+  :corresponds-to 7.3
+  :validates "validates rule 7.3 is explained consistently with spec 7.3"
+  :tags   (safety))
+
+(node 7.4
+  :cat    mechanism
+  :term   plain-start-wait-healthy
+  :gloss  "gates start via await-healthy when wait-healthy"
+  :corresponds-to 7.4
+  :validates "validates rule 7.4 is explained consistently with spec 7.4"
+  :tags   (optional))
+
+(node 7.5
+  :cat    mechanism
+  :term   plain-pipe-transport-pipes
+  :gloss  "provides stdio-pipes to worker when pipe-transport"
+  :corresponds-to 7.5
+  :validates "validates rule 7.5 is explained consistently with spec 7.5"
+  :tags   (internal))
+
+(node 7.6
+  :cat    invariant
+  :term   plain-idempotent-kill
+  :gloss  "constrains kill to no-signal when process-exited"
+  :corresponds-to 7.6
+  :validates "validates rule 7.6 is explained consistently with spec 7.6"
+  :tags   (safety))
+
+(node 7.7
+  :cat    notation
+  :term   plain-state-names
+  :gloss  "defines supervisor-state-names from code"
+  :corresponds-to 7.7
+  :validates "validates rule 7.7 is explained consistently with spec 7.7"
+  :tags   (frozen))
+
+(node 7.8
+  :cat    invariant
+  :term   plain-no-orphan-after-stop
+  :gloss  "enforces no-live-worker at stop via recheck-after-join"
+  :corresponds-to 7.8
+  :validates "validates rule 7.8 is explained consistently with spec 7.8"
+  :tags   (safety))
+
+(node 7.9
+  :cat    mechanism
+  :term   plain-direct-process-groups
+  :gloss  "contains worker-helpers via process-group-kill"
+  :corresponds-to 7.9
+  :validates "validates rule 7.9 is explained consistently with spec 7.9"
+  :tags   (safety))
+
+(node 7.10
+  :cat    constraint
+  :term   plain-log-handle-hygiene
+  :gloss  "bounds file-descriptors via close-after-popen"
+  :corresponds-to 7.10
+  :validates "validates rule 7.10 is explained consistently with spec 7.10"
+  :tags   (internal))
+
+(node 7.11
+  :cat    protocol
+  :term   plain-transport-parser-tolerance
+  :gloss  "maps health-replies to health-status via tolerant-parsing"
+  :corresponds-to 7.11
+  :validates "validates rule 7.11 is explained consistently with spec 7.11"
+  :tags   (internal))
+
+(node 8
+  :cat    model
+  :term   plain-wrapper-fixes
+  :gloss  "maps d1-to-d8 to reasons"
+  :corresponds-to 8
+  :validates "validates D1 to D8 match, capacity from register queue size"
+  :tags   (safety))
+
+(node 8.1
+  :cat    mechanism
+  :term   plain-default-lifecycle
+  :gloss  "provides worker-lifecycle to daemon-wrapper unless attach-mode"
+  :corresponds-to 8.1
+  :validates "validates rule 8.1 is explained consistently with spec 8.1"
+  :tags   (derived))
+
+(node 8.2
+  :cat    mechanism
+  :term   plain-backend-health-state
+  :gloss  "tracks wrapper-state via backend-health-checks"
+  :corresponds-to 8.2
+  :validates "validates rule 8.2 is explained consistently with spec 8.2"
+  :tags   (safety))
+
+(node 8.3
+  :cat    component
+  :term   plain-http-adapter-server
+  :gloss  "isolates http-frontends via per-instance-handler"
+  :corresponds-to 8.3
+  :validates "validates rule 8.3 is explained consistently with spec 8.3"
+  :tags   (internal))
+
+(node 8.4
+  :cat    protocol
+  :term   plain-frontend-health
+  :gloss  "surfaces frontend-liveness unless backend-url-set"
+  :corresponds-to 8.4
+  :validates "validates rule 8.4 is explained consistently with spec 8.4"
+  :tags   (internal))
+
+(node 8.5
+  :cat    constraint
+  :term   plain-direction-coercion
+  :gloss  "maps direction-strings to interface-direction"
+  :corresponds-to 8.5
+  :validates "validates rule 8.5 is explained consistently with spec 8.5"
+  :tags   (internal))
+
+(node 8.6
+  :cat    constraint
+  :term   plain-cli-adapter-backend-only
+  :gloss  "bounds cli-adapter to backend-direction"
+  :corresponds-to 8.6
+  :validates "validates rule 8.6 is explained consistently with spec 8.6"
+  :tags   (frozen))
+
+(node 8.7
+  :cat    mechanism
+  :term   plain-pipe-adapter-binding
+  :gloss  "enables pipe-frontend-loop via set-process-binding"
+  :corresponds-to 8.7
+  :validates "validates rule 8.7 is explained consistently with spec 8.7"
+  :tags   (internal))
+
+(node 8.8
+  :cat    mechanism
+  :term   plain-request-admission-limit
+  :gloss  "bounds in-flight-requests via admission-counter for each-frontend"
+  :corresponds-to 8.8
+  :validates "validates rule 8.8 is explained consistently with spec 8.8"
+  :tags   (safety))
+
+(node 9
+  :cat    model
+  :term   plain-contract-fixes
+  :gloss  "maps c1-to-c4 to reasons"
+  :corresponds-to 9
+  :validates "validates C1 to C4 match"
+  :tags   (internal))
+
+(node 9.1
+  :cat    mechanism
+  :term   plain-multi-method-operations
+  :gloss  "tracks operation-methods via definition-order-lists"
+  :corresponds-to 9.1
+  :validates "validates rule 9.1 is explained consistently with spec 9.1"
+  :tags   (internal))
+
+(node 9.2
+  :cat    mechanism
+  :term   plain-scanner-coverage
+  :gloss  "surfaces async-methods-and-serialize-names via capability-scanner"
+  :corresponds-to 9.2
+  :validates "validates rule 9.2 is explained consistently with spec 9.2"
+  :tags   (internal))
+
+(node 9.3
+  :cat    notation
+  :term   plain-undeclared-unknown
+  :gloss  "maps undeclared-operations to unknown-meaning-not-checked"
+  :corresponds-to 9.3
+  :validates "validates rule 9.3 is explained consistently with spec 9.3"
+  :tags   (frozen))
+
+(node 9.4
+  :cat    strategy
+  :term   plain-contract-docs-follow-code
+  :gloss  "maps contract-docs to code-as-coded"
+  :corresponds-to 9.4
+  :validates "validates rule 9.4 is explained consistently with spec 9.4"
+  :tags   (derived))
+
+(node 10
+  :cat    component
+  :term   plain-x-stream
+  :gloss  "contains proof-explanation within workstream-x"
+  :corresponds-to 10
+  :validates "validates finishing workstream framing matches"
+  :tags   (derived))
+
+(node 10.1
+  :cat    metric
+  :term   plain-examples
+  :gloss  "maps examples to tests"
+  :corresponds-to 10.1
+  :validates "validates example test rules match"
+  :tags   (derived))
+
+(node 10.2
+  :cat    strategy
+  :term   plain-docs
+  :gloss  "maps stale-docs to rewrite-task"
+  :corresponds-to 10.2
+  :validates "validates docs reconciliation and doctest marker match"
+  :tags   (derived))
+
+(node 11
+  :cat    form
+  :term   plain-packaging
+  :gloss  "maps release-artifacts to checks"
+  :corresponds-to 11
+  :validates "validates version, entry points, extras and packaging check match"
+  :tags   (external))
+
+(node 12
+  :cat    strategy
+  :term   plain-testing
+  :gloss  "contains proof-layers within testing-strategy"
+  :corresponds-to 12
+  :validates "validates testing layers match"
+  :tags   (safety))
+
+(node 12.1
+  :cat    constraint
+  :term   plain-per-task
+  :gloss  "maps normative-rules to direct-tests"
+  :corresponds-to 12.1
+  :validates "validates per-task test rule matches"
+  :tags   (frozen))
+
+(node 12.2
+  :cat    model
+  :term   plain-leak-guard
+  :gloss  "maps environment-marker to leak-detection"
+  :corresponds-to 12.2
+  :validates "validates leak guard marker, scan and kill rule match"
+  :tags   (safety primitive))
+
+(node 12.3
+  :cat    metric
+  :term   plain-gates
+  :gloss  "maps release-gates to transport-matrix"
+  :corresponds-to 12.3
+  :validates "validates gates and matrix fixture convention, CLI health file included, match"
+  :tags   (safety))
+
+(node 12.4
+  :cat    role
+  :term   plain-verification
+  :gloss  "maps second-party-review to done"
+  :corresponds-to 12.4
+  :validates "validates independent verification rules match"
+  :tags   (safety))
+
+(node 13
+  :cat    notation
+  :term   plain-conventions
+  :gloss  "maps conventions to everyday-terms"
+  :corresponds-to 13
+  :validates "validates wire, health vocabulary, time, signals, errors and free-port helper match"
+  :tags   (frozen))
+
+(node 14
+  :cat    constraint
+  :term   plain-scope
+  :gloss  "bounds cycle-work within in-and-out-lists"
+  :corresponds-to 14
+  :validates "validates scope lists match"
+  :tags   (frozen))
+
+(node 15
+  :cat    strategy
+  :term   plain-phases
+  :gloss  "maps phases to dependency-waits"
+  :corresponds-to 15
+  :validates "validates four phases and their waits match"
+  :tags   (evolvable))
+
+(node 15.1
+  :cat    constraint
+  :term   plain-ownership
+  :gloss  "isolates file-edits via owner-per-wave"
+  :corresponds-to 15.1
+  :validates "validates file ownership rule matches"
+  :tags   (frozen))
+
+(node 16
+  :cat    record
+  :term   plain-decisions
+  :gloss  "maps recon-items to code-or-docs-fix"
+  :corresponds-to 16
+  :validates "validates decision pattern and seven executor decisions match"
+  :tags   (durable))
+
+(node 17
+  :cat    record
+  :term   plain-open-questions
+  :gloss  "surfaces executor-decisions for owner-review"
+  :corresponds-to 17
+  :validates "validates open questions and resolved cold-read status match"
+  :tags   (root evolvable))
+
+```
+
+## Dependencies
+
+Edge lists, read as: row depends on the listed nodes. `●` structural (the default when unmarked), `○` reference, `↗` forward reference. Each edge is stated exactly once.
+
+```
+;; section 2 edges
+;; 2 ← 1
+
+;; section 3 edges
+;; 3 ← 1
+
+;; section 4 edges
+;; 4 ← 1, 3
+
+;; section 5 edges
+;; 5 ← 2, 4
+;; 5.1 ← 5, ○2
+;; 5.2 ← 5.1, 3
+;; 5.2.1 ← 5.2
+;; 5.2.2 ← 5.2, 5.2.1
+;; 5.2.3 ← 5.2, 5.2.1
+;; 5.2.4 ← 5.2
+;; 5.2.5 ← 5.2
+;; 5.2.6 ← 5.2
+;; 5.2.7 ← 5.2
+;; 5.2.8 ← 5.2, 5.2.1
+;; 5.2.9 ← 5.2
+;; 5.2.10 ← 5.2
+;; 5.2.11 ← 5.2, 5.2.1
+;; 5.2.12 ← 5.2
+;; 5.2.13 ← 5.2, 5.2.1
+;; 5.2.14 ← 5.2
+;; 5.2.15 ← 5.2, 5.2.2
+;; 5.2.16 ← 5.2
+
+;; section 6 edges
+;; 6 ← 4
+;; 6.1 ← 6, 3
+;; 6.2 ← 6.1
+;; 6.3 ← 6
+
+;; section 7 edges
+;; 7 ← 4, 3, 5.2
+;; 7.1 ← 7
+;; 7.2 ← 7
+;; 7.3 ← 7
+;; 7.4 ← 7
+;; 7.5 ← 7
+;; 7.6 ← 7
+;; 7.7 ← 7
+;; 7.8 ← 7, 7.1
+;; 7.9 ← 7, 7.6
+;; 7.10 ← 7
+;; 7.11 ← 7
+
+;; section 8 edges
+;; 8 ← 4, 3, 7
+;; 8.1 ← 8
+;; 8.2 ← 8, 8.1
+;; 8.3 ← 8
+;; 8.4 ← 8, 8.3
+;; 8.5 ← 8
+;; 8.6 ← 8, 8.5
+;; 8.7 ← 8, 8.1, 8.5
+;; 8.8 ← 8
+
+;; section 9 edges
+;; 9 ← 4, 3
+;; 9.1 ← 9
+;; 9.2 ← 9
+;; 9.3 ← 9
+;; 9.4 ← 9, 9.3
+
+;; section 10 edges
+;; 10 ← 4
+;; 10.1 ← 10, 6.2, 8
+;; 10.2 ← 10, ↗16
+
+;; section 11 edges
+;; 11 ← 10, 5.1, 6.1
+
+;; section 12 edges
+;; 12 ← 4
+;; 12.1 ← 12
+;; 12.2 ← 12, 1
+;; 12.3 ← 12.2, 10.1, 11, 6.1, 7, ↗13
+;; 12.4 ← 12, 1
+
+;; section 13 edges
+;; 13 ← 3, 6.1, 7
+
+;; section 14 edges
+;; 14 ← 5, 6, 7, 8, 9, 10, 10.2, 11, 12, 12.1, 12.3, 12.4
+
+;; section 15 edges
+;; 15 ← 14, 4, 5.2, 10.2
+;; 15.1 ← 15
+
+;; section 16 edges
+;; 16 ← 3, 5.2, 6, 6.2, 6.3, 7, 8, 9, 10.1, 11, 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.2.13, 5.2.14, 5.2.15, 5.2.16, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 9.1, 9.2, 9.3, 9.4
+
+;; section 17 edges
+;; 17 ← 16, 15.1
+```
+
+## Integrity
+
+Computed by the generator and re-checked by `design_suite_check.py`.
+
+```
+;; integrity
+;; unsafe references .... 0        (must be 0)
+;; orphaned definitions . 0        (must be 0)
+;; circular dependencies  0        (must be 0)
+;; grammar violations ... 0        (must be 0)
+;; forward references ... 2        resolved by:
+;;   10.2 resolves at 16
+;;   12.3 resolves at 13
+;; category coverage .... 12 / 13
+;; tag coverage ......... 10 / 12
+```
+
+
+--1wzk3
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename="walkthrough_v1.0.0.md"
+Content-Transfer-Encoding: 8bit
+X-Aimpack-Modified: 2026-12-22T03:58:25Z
+X-Aimpack-Checksum-SHA256: 10ab93270c40da0d0179eef71d9a191bd3a82fa121ec4c81da887f567ce25b0b
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+# HearthPhoenix Completion Cycle: Walkthrough (v1.0.0)
+
+Status: non-normative. A plain-language blueprint of the completion spec and the fleet-integration design it pulls in. Headings line up one to one with the spec's sections so the two can be read side by side. The gaps the first cold read found (`_cold_read_findings.md`) have been resolved in the spec; this text follows the resolved version.
+
+## Overview: what the system is, in one picture
+
+Think of a restaurant kitchen. The **worker** is the line cook doing the actual work. The **supervisor** is the head chef: decides when a cook is replaced, tastes the first plate of a new recipe (the health check), and if it is bad, goes back to the last recipe that worked (rollback to the safe snapshot). The **bootstrap** is the building manager: it does not care about recipes, it keeps the lights on, makes sure that whoever is in the kitchen leaves with everyone they brought (process groups), and can be told "clear the kitchen" or "let the next shift in" through a slot in the door (the command FIFO). The **fleet** is a property manager for many buildings, with a night watchman (the health loop) who walks the halls and calls for restarts. The **wrapper** is a front desk that puts several entrances (HTTP, socket, pipe) in front of a back office (an external daemon) that cannot be renovated.
+
+This cycle does not change that picture. It makes every part of it actually work when used as documented, adds the pieces the fleet design specified but nobody built, and proves all of it with tests someone other than the author re-ran.
+
+## 1. Key terms
+
+- **Worker**: the throwaway process that holds the business logic. Expect it to be killed and replaced.
+- **Supervisor**: the policy object for one worker. It decides; it does not keep processes alive by itself.
+- **Transport**: how the supervisor talks to its worker, seen from the supervisor's side. Five kinds: REST (HTTP), Unix socket, heartbeat file, stdin/stdout pipe, and CLI (the supervisor runs its own health command). A transport does two things: it tells the worker, through environment variables, how it will be contacted, and it asks the worker "are you healthy?".
+- **Endpoint**: the new worker-side half of a transport. Until now only the asking half existed, which is why every health check failed. Each transport gets exactly one endpoint that speaks its wire format.
+- **Transport name**: the value of the `HEARTH_PHOENIX_TRANSPORT` variable. Besides the five transport names it accepts four adapter names, because the wrapper launches daemons with those.
+- **Lifecycle**: the plug between supervisor and process management: spawn, kill, wait for healthy, roll back and restart. Swapping this plug is how a supervisor's worker moves under a bootstrap without the supervisor's code changing.
+- **Bootstrap**: a small long-lived process that owns one daemon's process tree. It is a "subreaper": orphaned grandchildren get re-parented to it instead of to init, so it can collect them.
+- **Daemon**: whatever the bootstrap runs.
+- **Generation**: a counter, one per daemon start, that never goes backward for a service. It is how every command can say "I mean this incarnation".
+- **Fleet**: a directory with one run directory per service, managed as a group.
+- **Recon**: the audit of every tracked file done on 2026-12-01 and re-verified on 2026-12-22. Its 47 numbered contradictions are the cycle's to-do list. The re-check confirmed 43, partly confirmed one, and left three planning items unchecked; it also found four further bugs.
+- **Wrapper, frontend, backend**: the wrapper fronts an external daemon. A frontend adapter accepts client requests; a backend adapter talks to the daemon; bidirectional does both.
+- **Leak guard**: a check that fails the test run if any process the tests started is still alive at the end.
+- **Self-graded vs independently verified**: whether only the author checked a result, or a second agent re-ran it.
+
+## 2. Normative dependencies
+
+Three outside documents matter, with clear precedence. The fleet design is adopted whole, but sixteen amendments (called F0 to F15 below) override it where they speak; where they are silent, the fleet design rules. The repo's code-style rules govern new code: future annotations, `X | None` unions, docstrings, standard library only, a module-level logger, relative imports. The old fleet task graph is a parts bin, not a plan: its contracts and fixtures can be reused, but this cycle's own task graph replaces it. The recon is evidence; every one of its items gets exactly one decision in the decision log, so nothing is left hanging.
+
+## 3. Prior art and lineage (observed substrate)
+
+Most of the library exists and is kept as is: contract machinery (preconditions and postconditions as Python callables, a verifier and a cache), the capability scanner (reads a worker's source with the AST module to see what it can do), the guarantee matrix (per operation: guaranteed, best effort, unknown, not supported), snapshots (files named `name.YYYYMMDD-HHMMSS` plus a `safe` symlink), health types (four statuses: healthy, degraded, unhealthy, crash loop), the lifecycle, and the supervisor. The baseline is 276 tests green, two files skipped unless the optional `pisces` package is importable.
+
+The five parent-side transports keep their exact wire formats; the new endpoints must match them:
+- REST: the worker serves HTTP on localhost at the given port; `GET /health` with status 200 means healthy; `POST /shutdown` asks it to stop.
+- Socket: a Unix socket at the given path (or, in TCP mode, a host and port); the supervisor sends the line `{"action":"health"}` and wants `"status": "healthy"` back.
+- File: the worker keeps rewriting a JSON heartbeat file; healthy means the file is fresher than the check timeout and says `"status": "ok"`.
+- Pipe: JSON lines over stdin and stdout, same request and reply as the socket.
+- CLI: the worker does nothing; the supervisor runs a health command and looks at the exit code.
+
+The wrapper's backend adapters keep theirs too (HTTP `/invoke` and `/health`; socket and pipe JSON lines; CLI runs `cmd --health`).
+
+## 4. Architecture of the cycle
+
+The work is split into seven streams, each a queue of tasks: test infrastructure (T), worker side (W), supervisor and lifecycle (S), daemon wrapper (D), contracts (C), fleet integration (F), and the finishing stream (X: examples, end-to-end proof, packaging, docs). T comes first because every later test must run under the leak guard. The middle five run in parallel except for two real dependencies: the fleet's lifecycle adoption needs the supervisor stream's lifecycle changes, and the wrapper's pipe backend needs the supervisor stream's pipe spawning. X comes last because it proves and documents everything else; docs are the very last task so they describe the finished code, not a snapshot of it.
+
+## 5. Workstream F: fleet integration cycle
+
+### 5.1 Scope, and the fleet design explained
+
+The fleet design solves one problem: the supervisor and the bootstrap were two restart engines that would both try to restart the same process. The answer is a **policy/mechanism split**. The bootstrap can be told to be pure mechanism; the supervisor stays pure policy; they meet at the lifecycle plug.
+
+**Hold mode.** A bootstrap normally runs in `auto` mode: daemon dies, it respawns it. In `hold` mode it only writes down the death (`status: "held-dead"`, with exit code, signal and time) and waits for a command. It decides nothing. This is what lets a supervisor be the single decider.
+
+**BootstrapLifecycle and the proxy.** A lifecycle whose `spawn` launches (or adopts) a hold-mode bootstrap and hands the supervisor a stand-in object that looks like a `subprocess.Popen`: `poll()`, `pid`, `returncode`, `terminate()`, `kill()`, `wait()`. Behind the stand-in, `poll()` reads the bootstrap's state file and checks the daemon's identity; `terminate()` and `kill()` become FIFO `stop` commands (stop, not exit, because the bootstrap must survive for the next `spawn`). The supervisor's monitor ticks once a second and polls this stand-in exactly as it polls a real child, so the supervisor's code does not change. A contract test lists exactly which `Popen` features the supervisor touches and asserts the proxy has precisely those, so nobody widens it silently. After any death, deliberate or not, the bootstrap records the last exit (code or signal, time, generation) in the state file, so `poll()` always has an exit to report.
+
+The proxy's stop is "make it stop", not "send one stop": read the current generation, send `stop` guarded by that generation, check, repeat until the daemon is observed down or a timeout raises. One unguarded stop could hit a successor that a self-restart just started, and let an update commit while an old daemon still runs.
+
+**Generation pinning.** The proxy remembers the generation it was created at. If someone else restarts the worker (an operator's fleet restart, or the daemon restarting itself), the generation moves on and the proxy reports its incarnation as exited, even though a new daemon runs. The proxy also says why: a read-only `superseded` flag is true when the exit is only "someone moved the generation on while a daemon runs". The supervisor's monitor checks that flag; when set it logs, records no crash, does not roll back, and simply calls `spawn` again, which attaches to the new incarnation. Exactly one worker, honest accounting, and an operator restart never counts as a crash or rewrites the code from the safe snapshot. Plain child processes never set the flag, so direct supervision behaves as before.
+
+**Adoption.** Every `spawn` first looks at what is actually there:
+- bootstrap alive, daemon running, identity matches: attach, spawn nothing;
+- bootstrap alive, daemon held-dead or stopped: send `spawn`, wait for the new generation;
+- bootstrap dead: kill any orphaned daemon group using the recorded group id, then launch a fresh bootstrap.
+It always waits until the daemon is observed (default 10 s) and raises otherwise, so the supervisor never holds a stand-in for a daemon that never came up.
+
+**Owner lock.** The run directory holds `owner.lock` naming the owning process by procid. Procid means pid plus the process start time in clock ticks from `/proc`, so a recycled pid never looks like the old owner. The lock also holds a random token made per lifecycle object. Claiming: a dead owner's lock is stale and may be taken; a live owner with a different token means refusal, even inside one process (tests often build two supervisors in one process); the same token is a harmless re-claim. Two supervisors can never adopt the same bootstrap. Release is by staleness, not deletion, because the lifecycle plug has no shutdown hook and `update()` stops workers while the lock must stay. It is like a hotel key card that stops working when the guest checks out of life, not when they hand it in.
+
+**The rules behind all of it.** Single restart authority: every process has exactly one decider; in auto mode the bootstrap, in hold mode the attached supervisor; the fleet and health loop only issue commands. Authorities form a chain, never siblings. Reconcile on connect: every layer, on every start, reconnect and tick, decides from what it observes now (state file, procid, generation), never from what it remembers. Adoption, safe concurrent commands and managers that survive crashes all fall out of that one habit.
+
+**The death matrix.** Worker dies: bootstrap records held-dead, supervisor sees it next tick, its policy decides, respawn goes through the FIFO. Supervisor dies: the worker does not notice; the supervisor's own bootstrap restarts it and it adopts the live worker with zero downtime. Both die: the new supervisor finds held-dead and cold-starts. The worker's bootstrap dies: the supervisor notices on its tick, the lifecycle kills the orphaned worker group and relaunches, and the supervisor treats it as a worker crash.
+
+**Process groups.** The bootstrap starts each daemon in its own process group and records the group id. On stop, on commanded restart and before any respawn it signals the whole group: SIGTERM, wait the grace period, SIGKILL. So a cycled daemon cannot leave grandchildren behind: at most one daemon tree per bootstrap, ever.
+
+**Generation and compare-and-swap (CAS).** The state file carries the generation, starting at 1 and rising by one per spawn, continuing across bootstrap restarts by reading the old state file. `restart`, `stop` and `spawn` may carry `expect_generation`; if it does not equal the current one, the bootstrap logs and does nothing. This is the same idea as a database "update where version = N": a command can only hit the incarnation it was aimed at. The health loop and self-restart always send it.
+
+**Launch mutual exclusion.** `FleetManager.launch` creates the service directory with `mkdir` as the lock. If it already exists and its bootstrap is alive, that is an error; if dead, cleanup and proceed. Two launches of the same name cannot both win.
+
+**FIFO line size.** Commands are single JSON lines under 4096 bytes, the size POSIX guarantees a pipe write is atomic, so several writers (CLI, health loop, a daemon restarting itself) never interleave halves of lines.
+
+**Run-directory layout.** Per service, mode 0700: `fifo`, `state.json` (written only by the bootstrap), `meta.json` (written at launch: group, priority, health probe, and the resurrection record), `health.json` (written only by the health loop), `owner.lock`, and `bootstrap.log` (bootstrap and daemon output, the one shared file). The fleet root also holds `watch.lock`. One writer per JSON file, always written to a temp file then renamed, and every reader treats a missing or broken file as absent with a warning, never a crash.
+
+**Bootstrap state file.** One consolidated schema, written only by the bootstrap: its own pid; status (`running`, `held-dead`, `stopped`, `backoff`); a `daemon` record with pid, group id, start ticks and generation (empty only before the first spawn); the generation again at top level for cheap reads; the respawn mode; a restart count kept equal to generation minus one; the stored daemon argv; the config hash the launcher gave (see adoption below); the reaped list (capped at the last 100 because the bootstrap is meant to live forever); the last exit of any death; the held exit (the same as the last exit while held-dead, else empty); the scheduled respawn time while in backoff; and a hash of the launch environment, kept for diagnostics only. The old flat daemon pid and start keys, the extra-child marker key and the stopping flag are gone, and every reader changes in the same step, because nothing outside the package reads the file.
+
+**Command by state.** `restart`: running means cycle; held-dead or stopped means spawn. `stop`: running means group-kill and record stopped; otherwise nothing; the bootstrap stays up so a later `spawn` or `restart` works. `spawn`: running means warn and do nothing; otherwise spawn. A separate `exit` command (also what SIGTERM or SIGINT to the bootstrap does) group-kills the daemon if it runs, records stopped, and ends the bootstrap with code 0. Think of `stop` as sending the shift home and `exit` as locking up the building.
+
+**Environment injection.** The daemon gets `HEARTH_PHOENIX_BOOTSTRAP_FIFO` and `HEARTH_PHOENIX_BOOTSTRAP_STATE`, so it can find its own generation and ask for its own restart.
+
+**Bootstrap signals.** On SIGTERM or SIGINT the bootstrap stops the daemon group gracefully, writes `stopped`, and exits 0, so a host shutdown never strands a daemon tree. Note that under a bootstrap a worker's output lands in `bootstrap.log`, not where direct supervision sent it.
+
+**Environment fixity.** A daemon's environment is fixed when its bootstrap is launched; respawns reuse it. What adoption compares is not the whole environment but a fingerprint of the transport settings: the lifecycle hashes the transport `config` dictionary it was given and passes the hash at launch; the bootstrap stores it. Every adoption path (attach included) compares the stored hash with the new one; on mismatch the lifecycle ends the old bootstrap with `exit` and launches a fresh one. So a new supervisor whose shell happens to have different unrelated variables still attaches with zero downtime, and a supervisor with a changed port never talks to a worker on the old one.
+
+**Fleet manager additions.** `launch` gains a working directory (recorded for resurrection), group (a label only), priority (an integer; shutdown goes from low to high, so higher means more foundational and stops last), respawn mode, a declarative health probe, and an environment delta. These go into `meta.json` as the resurrection record. Filter views (`status_running`, `_stopped`, `_error`, `_degraded`) return the same shape as `status_all`, just fewer entries. `shutdown` stops in priority order, one service at a time within a tier, sorted by name, except that a hold-mode service whose owner lock names a live process goes to the very end, so a supervisor always stops before the worker it owns and cannot respawn it mid-shutdown; `stop_all` stays the unordered emergency stop. Both end each bootstrap (`exit`); `stop` for one service does too, unless asked to keep the bootstrap, and `restart` of a service whose bootstrap is dead resurrects it, so stop then restart works. `health_all` gathers each service's `health.json`. Every public method is automatically an MCP tool, and its docstring is the description an agent reads. Status values: running (bootstrap and daemon alive, not degraded), error (bootstrap alive, daemon held-dead or in backoff), degraded (the health loop gave up), stopped (deliberately down, or no bootstrap).
+
+**Health loop.** A watchman process (`hearthphoenix fleet watch`) that claims `watch.lock` so there is only ever one. Every tick (10 s minimum) it re-lists services and re-reads each `meta.json`, so new services and edits take effect without a restart. Check sources in order: a check registered in Python, the `meta.json` probe, or pid-alive by default. Probe types: pid, heartbeat file (fresh within `max_age`), and command (exits 0 within its timeout, run in the service directory). Probes are trusted input because only the owner of the 0700 root can write them. Three consecutive failures trigger a CAS-guarded restart; any healthy result or generation change resets the count; 30 s of grace follows every generation change, including first sight of a service, so slow starters are not killed at birth. Three restarts in 600 s marks the service degraded: auto-restart stops until a manual restart, which changes the generation and re-arms it. Degraded survives a watchman restart because it is on disk. For hold-mode services the loop only reports, because the supervisor is the decider. If an auto-mode service's bootstrap is dead, the loop kills the orphaned group and relaunches from the resurrection record. For an auto-mode service in backoff the loop stands back: it records unhealthy and issues no restart, because the bootstrap is already handling it. It counts both its own restarts and respawns it observes but did not cause toward the crash-loop limit; on reaching the limit it marks the service degraded and sends a guarded `stop`, so the bootstrap stops respawning. A stopped daemon has no surprise respawns, so only an operator's restart re-arms it.
+
+**Unified CLI.** One `hearthphoenix` command (also `python -m hearthphoenix`), a thin dispatcher over existing entry points: `fleet` (launch with group, priority, respawn and health; status, filters, shutdown, watch), `bootstrap` (sugar for fleet launch, or raw mode when `--fifo`/`--state` are given), `mcp MODULE:CLASS` (serve any object as MCP tools), and `herd` (serve the fleet manager as an MCP server on stdio). `--root` falls back to `HEARTH_PHOENIX_FLEET_ROOT`. Exit codes: 0 success, 1 operational failure, 2 usage error. `watch` and `herd` are meant to run as fleet services themselves.
+
+**Per-adapter I/O contracts.** On the translation layer you can register plain Python predicates per adapter and direction (inbound or outbound). Inbound ones run before transforms, outbound ones after, all inside `translate()`, in registration order; re-registering the same name replaces it. Any False or exception raises the existing contract-violation error with adapter, direction, predicate name and a message summary. `HEARTH_PHOENIX_CONTRACTS=off` turns them all off. A predicate language was considered and rejected in favour of plain callables.
+
+**Self-restart example.** A daemon watching for a marker file (stdin is `/dev/null` under a bootstrap), checking that the state file already names its own pid before trusting the generation, then writing a guarded restart.
+
+### 5.2 The amendments
+
+#### 5.2.1 Stop, exit and one state schema (F0)
+
+Two operations, kept apart. FIFO `stop` takes the daemon down and leaves the bootstrap running (status stopped); FIFO `exit`, or SIGTERM to the bootstrap, takes the daemon down and ends the bootstrap. On the handle, `stop` waits until the state file says stopped, and a new `shutdown` waits until the bootstrap process is gone; both raise `BootstrapError` on timeout, whether the handle launched or attached, never a `subprocess` exception. The fleet's `stop` ends the bootstrap unless told to keep it; `stop_all` and the ordered `shutdown` always end it; `restart` on a dead bootstrap resurrects it. The proxy's stop keeps the bootstrap. The state file gets one consolidated schema (described above). Why: the old code made `stop` end the bootstrap while the command table assumed it survived, and half the system depended on one reading and half on the other.
+
+#### 5.2.2 Backoff on auto respawn (F1)
+
+Only a death nobody asked for counts: one reaped while running, with no commanded restart, stop, exit or guarded self-restart in progress. Commanded cycles respawn at once and leave the counter alone. For a death that counts, the bootstrap first group-kills the dead daemon's group, then waits `min(0.5 x 2^k, 30)` seconds, where k is the number of consecutive quick deaths including this one (quick means alive under 10 s by the monotonic clock). A death that is not quick sets k to 0, so its wait is half a second; the first quick death waits one second, then two, four, and so on up to thirty. The wait is the `select` timeout, never `sleep`, so commands and signals keep working. State shows `backoff` and the epoch time of the respawn. `restart` and `spawn` during backoff spawn now; `stop` cancels and records stopped; `exit` cancels and exits. A failed exec (exit 127) is just another quick death. Fleet status shows backoff as error. Analogy: a doorbell that rings again after a longer pause each time nobody answers. Why: today's tight loop burns CPU and floods the log.
+
+#### 5.2.3 `spawn` semantics (F2)
+
+`spawn` stops forking an extra child next to the daemon. It follows the command table. When it actually starts a daemon and carries an argv, that argv replaces the stored one and is used for every later respawn; a `spawn` that does nothing (daemon already running, or the wrong generation) changes nothing, argv included. The handle's `spawn` returns the new daemon's pid when it waited and a daemon started. Resurrection after bootstrap death still uses `meta.json`, so a custom argv does not survive bootstrap death.
+
+#### 5.2.4 Working directory (F3)
+
+Launch takes a `cwd` (default: the caller's); the daemon inherits it, and the fleet records it in `meta.json` for resurrection.
+
+#### 5.2.5 Task hygiene (F4)
+
+No two tasks in one wave edit the same file; the self-restart test waits for the respawn task.
+
+#### 5.2.6 Environment facts in work orders (F5)
+
+Who makes the virtualenv and where `pisces` comes from are written down, because the old work orders described a `.venv` that does not exist.
+
+#### 5.2.7 Malformed FIFO input (F6)
+
+Anything that is not valid UTF-8, JSON, an object, or under 4096 bytes is logged and dropped; it can never crash the bootstrap.
+
+#### 5.2.8 Timeout errors (F7)
+
+Folded into F0: stop and shutdown timeouts raise `BootstrapError`.
+
+#### 5.2.9 MCP schema details (F8)
+
+Defaults that can be JSON-encoded appear in the tool schema; unannotated parameters get an empty schema rather than an error, because `hearthphoenix mcp` must be able to serve arbitrary objects.
+
+#### 5.2.10 No pipe transport under a bootstrap (F9)
+
+The bootstrap sends daemon output to its log, so there is no pipe to talk over; the lifecycle refuses up front with a clear error.
+
+#### 5.2.11 Superseded is not a crash (F10)
+
+The proxy's `superseded` flag, and the supervisor's reaction to it, described under generation pinning above.
+
+#### 5.2.12 Ordered shutdown and policy owners (F11)
+
+Live-owned hold-mode services stop last, described under fleet manager additions above; the docs also tell operators to give a supervisor service a lower priority number than its worker.
+
+#### 5.2.13 Adoption by config hash (F12)
+
+The transport-config fingerprint, described under environment fixity above; the launch call and the bootstrap's command line both gain a way to pass it.
+
+#### 5.2.14 Owner-lock token (F13)
+
+The per-object token, described under owner lock above; the health loop's `watch.lock` uses the same helper with its own token.
+
+#### 5.2.15 Health loop and backoff (F14)
+
+The loop stands back during backoff and stops a crash-looping service, described under health loop above.
+
+#### 5.2.16 Interrupted updates (F15)
+
+An update writes an intent marker before it stops the old worker and removes it once commit or rollback is decided, on every exit path. A supervisor that starts and finds the marker resets the lifecycle (under a bootstrap: stops the daemon, so the next spawn cannot attach to unvalidated code), restores the safe snapshot, removes the marker and warns, then starts normally. Replacing a directory worker becomes atomic: copy into a temporary sibling, rename the old one aside, rename the new one in, delete the old one. Like a pilot's checklist left open on the seat: whoever sits down next sees the job was not finished and starts from the last known good state.
+
+## 6. Workstream W: worker side
+
+### 6.1 Endpoints
+
+`endpoint_from_env` is a small factory: read the transport name (default `rest`), return the matching endpoint, or raise an error that lists what is accepted. REST and the HTTP adapter get an HTTP endpoint (the adapter variant takes host and port from the backend URL if set); socket names get a socket endpoint, on a Unix socket when a path is given, else on TCP using the given host (default localhost) and port, and an error when neither is given; file gets a heartbeat writer; pipe names get a stdio endpoint; CLI names get an endpoint that does nothing.
+
+All request-carrying endpoints answer three kinds of request identically, like branch offices with one rulebook:
+- **health**: call the health function, reply with action, status (one of the four health values) and message; over HTTP, 200 only when healthy, else 503;
+- **shutdown**: reply "shutting down" first, then trigger shutdown, so the caller is not left hanging;
+- **message**: pass action and payload to the registered handler and wrap the result; a handler error or a missing handler becomes an error reply. Malformed JSON gets an `invalid_json` error and the connection keeps going. HTTP replies 200 for any valid reply, 400 for bad bodies, 404 for unknown paths.
+
+Per endpoint: the HTTP one uses a threading server whose threads die with the process, logging through the module logger rather than printing a line per request. The socket one deletes a stale socket file before binding (in TCP mode it allows quick address reuse instead) and handles each connection on its own thread. The file one writes the heartbeat atomically on a timer thread, and once synchronously at start so the very first check can pass. The pipe one does a neat trick: it keeps a private copy of the real stdout for the protocol and points ordinary stdout at stderr, so a stray `print` cannot corrupt the protocol stream; end of input means the supervisor hung up, so it shuts down.
+
+### 6.2 `WorkerApp`
+
+The decorator API stays (`health_check`, `run`, `shutdown`) and gains `on_message` and a `stopping` event. A single normalizing function turns whatever your health function returns into a proper result: a result passes through; True or None is healthy; False is unhealthy; a dict is healthy if its `status` is `ok` or `healthy`; an exception is unhealthy. With no health function, the app reports healthy ("ok"). Once shutdown begins, every health answer is unhealthy ("stopping"), whatever your health function would say, so a supervisor never routes work to a worker on its way out.
+
+Start-up: install signal handlers, start the endpoint, refuse to run without a `run` function, then run it. Normal return exits 0; an ordinary unhandled exception is logged and exits 1; both stop the endpoint and run your shutdown function once. The exits Python uses for "please stop" (`SystemExit`, and Ctrl-C's `KeyboardInterrupt`) are not treated as errors: the endpoint is still stopped, and the exit goes through with its own code.
+
+Every shutdown takes one path. The signal handler sets `stopping`, runs your shutdown function once (logging its errors), stops the endpoint, and raises `SystemExit(0)` in the main thread, which unwinds the run function. A remote shutdown request sends SIGTERM to the worker's own pid, so it takes the same road. A cooperative run loop can just watch `app.stopping`. This fixes the two headline bugs: the worker that never answered health checks, and the worker that ignored SIGTERM. Because `SystemExit` is not caught as an error, that SIGTERM shutdown exits 0.
+
+### 6.3 Graceful-shutdown helper timeout
+
+`install_graceful_shutdown` keeps its behavior, and with a timeout it arms a background timer when the signal arrives: if the handler has not finished in time, the process exits hard with code 1. This implements the forced termination the docs already promised.
+
+## 7. Workstream S: supervisor and lifecycle
+
+Besides the numbered rules, this stream carries its side of two amendments (F15 and F10):
+
+- **Interrupted-update marker, supervisor side.** `update` writes and removes the intent marker, and `start` checks for it and restores the safe version, as described in the amendments; the lifecycle plug gains a `reset` step for that (it does nothing for direct workers).
+- **Superseded incarnations, supervisor side.** The monitor loop's reaction to the proxy's `superseded` flag (log, no crash, no rollback, `spawn` to attach) is made in this stream, against the proxy's promised attribute.
+
+### 7.1 Operation lock
+
+`start`, `update`, `stop` and `reconfigure` each hold one re-entrant lock for their whole run, so two threads calling `update` at once queue up rather than interleave. The existing state lock still guards fields; always take the operation lock first to avoid deadlock. The monitor never takes it. The state lock is held only to read or write fields, never across a lifecycle call or a transport hook, because under a bootstrap a `spawn` can block for seconds.
+
+### 7.2 Every update result has a health result
+
+Four outcomes: commit, rollback, rollback failed but cold restart worked, rollback failed. The health field is always a real result (in the last two, the failed rollback check), and the state field is the supervisor's actual state.
+
+### 7.3 `update` needs a worker path
+
+Without one there is nothing to swap, and today it would quietly restart the same command and report a misleading result; now it raises before touching anything.
+
+### 7.4 `start(wait_healthy=True)`
+
+Optionally wait for the first worker to be healthy; if not, stop it, reset to `cold`, and raise with the health message. Default unchanged.
+
+### 7.5 Pipes for pipe transports
+
+When the transport name is a pipe name, spawn with stdin and stdout as pipes. Previously the pipe transport had nothing to talk to.
+
+### 7.6 Idempotent kill
+
+Killing an already-dead worker returns True instead of tripping a contract check.
+
+### 7.7 State names follow the code
+
+cold, running, updated, rolling_back, degraded, unrecoverable. The docs change.
+
+### 7.8 No orphan after stop
+
+`stop` joins the monitor and then checks again for a worker the monitor started during the join, killing it.
+
+### 7.9 Own process group for direct workers
+
+A directly supervised worker starts in a new session, and a kill signals its whole group: SIGTERM, wait, SIGKILL, treating "no such process" as already gone. Helpers a worker forks die with it on every hotswap, just as under a bootstrap. Executor decision, flagged.
+
+### 7.10 Log handle hygiene
+
+When logging to a file, `spawn` closes its own copy of the log handle right after starting the worker, so a long-lived supervisor does not run out of file descriptors over many hotswaps.
+
+### 7.11 Tolerant health parsing
+
+The file, socket and pipe transports accept both `ok` and `healthy`. The REST transport treats an HTTP error reply (like 503) as an answer, not a lost connection: it reads the JSON body, maps its status (unknown values count as unhealthy), keeps the message, and stays marked connected, because the worker did answer.
+
+## 8. Workstream D: daemon wrapper and adapters
+
+### 8.1 Default lifecycle
+
+A wrapper now starts the daemon it wraps unless told it is attaching to an external one (`manage_daemon=False`). Before, without an explicit lifecycle, it started nothing.
+
+### 8.2 Backend health drives state
+
+A monitor checks backend health every 5 s; three failures in a row make it `degraded`, the first success makes it `running`. Daemon death handling still wins, and `unrecoverable` is never left automatically. Status gains the failure count. This was decided by the executor with the owner away and is flagged for review.
+
+### 8.3 HTTP adapter server
+
+A threading server, and a handler class created per adapter instance. Before, two HTTP frontends in one process shared a class attribute and answered for each other, like two shops sharing one phone line.
+
+### 8.4 Frontend health
+
+A frontend without a backend URL reports its own liveness, not someone else's.
+
+### 8.5 Direction coercion
+
+Adapters accept the enum or its string (`"frontend"`, ...); anything else is an error.
+
+### 8.6 CLI adapter is backend only
+
+The placeholder frontend path is removed; asking for it is an error. Executor decision, flagged.
+
+### 8.7 Pipe adapter
+
+Defaults to backend (executor decision, flagged). As a frontend it reads JSON-line requests from an input stream on a thread and writes replies. The wrapper hands the daemon process to the pipe backend after spawning and after each restart, so it has pipes to talk through.
+
+### 8.8 Admission limit
+
+Each frontend gets an in-flight counter sized by the queue size given when the frontend is registered (default 100). A request beyond capacity is turned away at once with a `queue_overflow` error and counted. Think of a club with a capacity sign: when it is full, the bouncer says no at the door; nobody already inside gets thrown out, because a request already being served cannot be evicted. That is why the docs say "rejects at capacity", not "evicts the oldest".
+
+## 9. Workstream C: contracts and capabilities
+
+### 9.1 Several methods per operation
+
+A worker class may mark more than one method for the same operation; all are kept, in definition order, base class first, with an override replacing its parent in place. The operation counts as verified only if all pass.
+
+### 9.2 Scanner coverage
+
+The capability scanner sees `async def` methods too, and recognizes `serialize`/`deserialize` as state serialization.
+
+### 9.3 Undeclared stays UNKNOWN
+
+"Unknown" honestly means "not checked"; an operation the worker never declared and the verifier never tested is exactly that. The docs that said "not supported" change. Executor decision, flagged.
+
+### 9.4 Docs follow code
+
+for several smaller items (missing health or hotswap gives UNKNOWN, the downgrade engine's real method and failure names, crash loop at greater-or-equal to threshold, predicates are callables, the real report fields).
+
+## 10. Workstream X: examples, end-to-end proof, docs
+
+### 10.1 Examples
+
+Every example becomes a test. Long-running worker examples are started with an explicit transport, must pass a real health check within 10 s, and must exit 0 within 5 s of SIGTERM. Self-contained demos must exit 0 within 60 s with nothing left running; the hotswap demo must show one commit and one rollback. A self-restart example is added. Examples use only real API, so the docs cannot drift from them unnoticed.
+
+### 10.2 Documentation reconciliation
+
+One task, run last, rewrites every stale statement the recon found across the repo's docs so they describe the finished code. Code blocks in the README and API docs marked `# doctest: run` are extracted and executed by a test; other blocks say they are illustrative. The old docs backup gets a one-line "not maintained" header.
+
+## 11. Workstream X (cont.): packaging and release
+
+Version 0.3.0. A `hearthphoenix` console script and a `__main__` module. A `dev` extra with pytest and friends plus `build`. Pytest gets a 300 s timeout per test. The sdist lists exactly what to include, so it never trips over dangling symlinks in the owner's records folder. `pisces` is not an extra (it is not on PyPI); the docs explain using it from a checkout. A slow test builds wheel and sdist, installs into a clean virtualenv, runs both entry points' `--help`, and imports every exported name; if the network blocks building, it skips with that reason and the executor runs the same check without isolation. Another test checks the new public names are exported.
+
+## 12. Testing strategy and verification gates
+
+Four layers of proof, from each task's own tests up to a second agent re-running everything.
+
+### 12.1 Per task
+
+Each task ships its own tests; anything that spawns processes goes under the integration folder; every normative rule gets at least one direct test.
+
+### 12.2 Leak guard
+
+At session start, a random marker goes into the environment, which every child inherits, even ones that start new sessions. At session end, the guard reads every process's initial environment from `/proc` and treats any match (other than pytest itself) as a leak: it kills it (its group if it leads one) and fails the run, listing the culprits. Like stamping every guest's hand at the door and checking at closing time that no stamped hand is still inside. On non-Linux it does nothing.
+
+### 12.3 Whole-suite gates
+
+Three green full runs in a row (to flush out flaky tests) plus one with `pisces` available; all examples and the packaging check; and the hotswap commit-and-rollback proven over each of the five transports. In that matrix test, each worker version is a small `WorkerApp` script whose health function reports its own health (versions 1 and 2 healthy, version 3 unhealthy). The CLI transport needs a trick because its health command runs in the supervisor and cannot ask the worker: each worker version writes `ok` or `bad` to a file named by an environment variable at start-up, and the health command reads that file and exits 0 only on `ok`. The same test checks nothing is left running per transport.
+
+### 12.4 Independent verification
+
+A second agent re-runs each task's tests and reviews its diff; disagreements go back to the author rather than being patched by the reviewer. For the risky parts (bootstrap, adoption, endpoints, wrapper admission and health), an adversarial tester writes extra tests from the contract alone, without reading the code. A final whole-diff review precedes the pull request, and the final report labels what was independently checked versus self-graded.
+
+## 13. Semantic conventions
+
+Everything the fleet design fixed, plus: replies are one JSON object per line, UTF-8. Health vocabulary on the wire is the four status values, except the heartbeat file, which says `ok`; parent-side parsers accept both. Durations are float seconds; deadlines use the monotonic clock (immune to wall-clock jumps); saved timestamps are epoch floats. Graceful stop is SIGTERM, then SIGKILL after the grace period; a requested shutdown exits 0. Bad arguments raise `ValueError`, bootstrap and fleet failures raise `BootstrapError`, contract violations raise `ContractViolationError`, and every message names the offending value. Tests never assume port 9876 is free. Where the supervisor must know the port in advance (REST and the HTTP adapter), tests ask a shared helper for a free port: it binds a probe socket to port 0, reads the port it got, and closes it, accepting the small chance that something grabs it in between. Where an API can bind port 0 itself and report the port (adapter frontends), tests use 0. From the fleet design: the env prefix is `HEARTH_PHOENIX_` (no TH), run directories are 0700, generation is per service and only rises, CAS compares for equality, group is a label only, and `daemon_alive` is always identity-checked so a recycled pid never counts as alive.
+
+## 14. Scope
+
+In: everything above. Out: the fleet design's own out-of-scope list (no supervisor rewrite, no parallel shutdown within a tier, no log rotation, and others), CI configuration (it would spend the owner's CI minutes), adding a LICENSE file (legal text is the owner's call), touching the owner's agent records folder, updating the plugin repo's copy of this package (separate repository; the report will say it is stale), and Windows or macOS work.
+
+## 15. Implementation phases and DAG
+
+Phase 1 builds the test infrastructure. Phase 2 runs the worker, supervisor, wrapper and contracts streams and the first two fleet waves in parallel, then fleet waves 3 and 4; adoption waits for the lifecycle changes, and the wrapper's pipe binding waits for pipe spawning. Phase 3 is the transport matrix, the examples and packaging. Phase 4 is the docs.
+
+### 15.1 File ownership by workstream
+
+File ownership is listed per stream so that no two tasks in one wave edit the same file; the package's `__init__.py` has one owner per wave and the packaging task does the final export pass.
+
+## 16. Decision log for audited items
+
+Every recon item maps to exactly one decision. The pattern is the mission's rule: fix the code when it breaks a sensible intent, fix the docs when the code is the better design. Code changes: backoff, `spawn` semantics, working directory, operation lock, idempotent kill, multi-method contracts, scanner coverage, default wrapper lifecycle, backend-driven health, threading HTTP servers, admission limits, adapter directions, pipe spawning and binding, worker endpoints, SIGTERM handling, the optional forced-exit timeout, MCP defaults, task hygiene. Docs changes: state names, UNKNOWN for missing capabilities, the downgrade engine's real names, crash-loop threshold, health statuses, snapshot naming, which transport `wrap_worker` uses, env var names, and the distinction between transports (clients) and endpoints (servers). The four bugs the 2026-12-22 verification added (the discarded transport, the missing health result, the wrapper that never started its daemon, and the frontend reporting someone else's health) each get their own fix.
+
+**Provenance.** The recon was written 2026-12-01 and re-checked against the code on 2026-12-22, which confirmed most items and found the four new bugs. Seven decisions were made by the executor while the owner was away and are flagged for the owner's review: keeping UNKNOWN for undeclared operations, letting backend health drive wrapper state, making the pipe and CLI adapters default to backend, keeping the bootstrap alive on `stop` with a separate `exit`, having the health loop stop a crash-looping auto service, the interrupted-update marker with restore on start, and starting direct workers in their own process group. The cold-read findings each map to one of the amendments or supervisor, endpoint, admission, testing or convention changes.
+
+## 17. Open questions
+
+All decisions needed to start building are made; the first test run will raise new questions, as it always does. The seven executor decisions above await the owner's review. The gaps the first cold read found are resolved in the spec.
+
+
+--1wzk3--
