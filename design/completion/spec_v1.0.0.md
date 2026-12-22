@@ -135,7 +135,7 @@ F7 is folded into F0 (stop and shutdown timeouts raise `BootstrapError`).
 Fixes R41. `tool_from_callable` writes `"default": <value>` for every parameter whose default is JSON-serializable (`json.dumps` succeeds); non-serializable defaults are omitted. An unannotated parameter keeps the empty schema `{}` and is not an error: `hearthphoenix mcp MODULE:CLASS` must wrap arbitrary objects, and a schema-generation error would make unannotated code unservable. This rejects the work order's "schema-gen error" expectation.
 #### 5.2.10 F9 Pipe transport under a bootstrap.
 
-`BootstrapLifecycle.spawn(cmd, config)` raises `ValueError("pipe transports cannot run under a bootstrap")` when `config["HEARTH_PHOENIX_TRANSPORT"]` is `pipe` or `pipe_adapter`, because the bootstrap routes daemon stdio to `bootstrap.log`.
+(Superseded by F17, owner decision 2026-12-22: instead of raising, the lifecycle warns and switches that worker to the socket transport on a Unix socket in the service run dir. The original rule follows.) `BootstrapLifecycle.spawn(cmd, config)` raises `ValueError("pipe transports cannot run under a bootstrap")` when `config["HEARTH_PHOENIX_TRANSPORT"]` is `pipe` or `pipe_adapter`, because the bootstrap routes daemon stdio to `bootstrap.log`.
 #### 5.2.11 F10 Superseded incarnations are not crashes
 
 Resolves cold-read 19; amends fleet §4.3 "Supervisor's code does not change". `BootstrapProcessProxy` gains a read-only attribute `superseded: bool`, true when `poll()` reports exit only because the observed generation moved past the pinned one while a daemon is running. The Supervisor's monitor loop checks `getattr(proc, "superseded", False)`: when true it logs at INFO, records no crash, does not call `rollback_and_restart`, and calls `lifecycle.spawn(cmd, config)` (which takes the adoption attach path) to bind the new incarnation. Direct-Popen workers never set the attribute, so their behavior is unchanged.
@@ -233,7 +233,7 @@ class WorkerEndpoint(ABC):
 def endpoint_from_env(env: Mapping[str, str] | None = None) -> WorkerEndpoint: ...
 ```
 
-`endpoint_from_env` reads `HEARTH_PHOENIX_TRANSPORT` (default `rest`) from `env` (default `os.environ`) and returns:
+`endpoint_from_env` reads `HEARTH_PHOENIX_TRANSPORT` (default `rest`) from `env` (default `os.environ`) and returns the endpoints below. (Amended by F17: the three `ValueError` cases in this table, a socket with neither path nor port, a file endpoint without a heartbeat path, and an unknown name, instead warn and use a default Unix socket, a default heartbeat file in the private runtime dir, and `rest`.)
 
 | Transport name | Endpoint | Configuration read |
 |---|---|---|
@@ -300,7 +300,7 @@ Fixes R6. `Supervisor` gains `self._op_lock = threading.RLock()`. `start()`, `up
 Fixes N-B. `update()` always returns `{"success": bool, "action": str, "state": str, "health": HealthResult}`. Actions: `commit`; `rollback` (rollback healthy); `rollback-failed-recovered` (cold restart succeeded; `health` is the failed rollback result); `rollback-failed` (`health` is the failed rollback result). `state` is the supervisor's actual state after the call.
 ### 7.3 S3 `update()` requires a worker path.
 
-`update()` raises `ValueError("update() requires worker_path")` when `worker_path` is `None`, before touching the running worker (today it would restart the unchanged command and report a misleading result).
+(Amended by F17: `update()` first derives `worker_path` from the worker command with a WARNING, and raises only when nothing can be derived.) `update()` raises `ValueError("update() requires worker_path")` when `worker_path` is `None`, before touching the running worker (today it would restart the unchanged command and report a misleading result).
 ### 7.4 S4 `start(wait_healthy: bool = False, timeout: float = 10.0)`
 
 Fixes R5 by option. With `wait_healthy=True`, after spawning, `start()` waits through `lifecycle.await_healthy` with the configured health check (or the transport's); if unhealthy it stops the worker, resets to `cold`, and raises `RuntimeError` with the health message. Default behavior is unchanged.
@@ -312,7 +312,7 @@ Fixes R31. `WorkerLifecycle.spawn(cmd, config)` passes `stdin=subprocess.PIPE, s
 Fixes R15. `WorkerLifecycle.kill(proc, graceful_timeout)` returns `True` without signalling when `proc.poll()` is not `None`. The precondition that raised `ContractViolationError` is removed.
 ### 7.7 S7 State names follow the code
 
-Decides R7 and R8: `cold`, `running`, `updated`, `rolling_back`, `degraded`, `unrecoverable`. Docs change, code does not.
+Decides R7 and R8: `cold`, `running`, `updated`, `rolling_back`, `degraded`, `unrecoverable`. Docs change, code does not. (`unrecoverable` is superseded by F16: the ladder's terminal state is `quarantined`, which reprobes and re-arms, and `unrecoverable` is no longer emitted.)
 ### 7.8 S8 No orphan worker after stop.
 
 `Supervisor.stop()` must leave no live worker even when called while the monitor thread is mid-restart: after joining the monitor thread, `stop()` re-checks `self._proc` and kills any worker started during the join.
@@ -333,7 +333,7 @@ Part of §13. `FileTransport`, `SocketTransport` and `PipeTransport` treat `"ok"
 Fixes R23, N-C. `DaemonWrapper.__init__` gains `manage_daemon: bool = True`. When `manage_daemon` is true and `lifecycle` is `None`, the wrapper creates `WorkerLifecycle()`. When false, no daemon is started or killed (attach to an external daemon) and state is driven by backend health alone (D2). `Supervisor.wrap_daemon(...)` therefore produces a wrapper that starts its daemon.
 ### 8.2 D2 Backend health drives state
 
-Fixes R24, R25; matches AGENTS key decision 2. The monitor thread runs whenever the wrapper is started (also with `manage_daemon=False`). Every `health_interval` seconds (constructor param, default 5.0) it evaluates backend health: the custom `health_check` if given, else `backend.health_check(timeout=2.0)`. After `unhealthy_threshold` (default 3) consecutive non-HEALTHY results the state becomes `degraded`; the first HEALTHY result returns it to `running`. Daemon death handling (restart, crash loop, `unrecoverable`) is unchanged and takes precedence; `unrecoverable` is never left automatically. `status()` keeps its current keys and adds `consecutive_health_failures`.
+Fixes R24, R25; matches AGENTS key decision 2. The monitor thread runs whenever the wrapper is started (also with `manage_daemon=False`). Every `health_interval` seconds (constructor param, default 5.0) it evaluates backend health: the custom `health_check` if given, else `backend.health_check(timeout=2.0)`. After `unhealthy_threshold` (default 3) consecutive non-HEALTHY results the state becomes `degraded`; the first HEALTHY result returns it to `running`. Daemon death handling (restart, crash loop, `unrecoverable`) is unchanged and takes precedence; `unrecoverable` is never left automatically. (Superseded by F16: daemon death runs the recovery ladder, whose terminal state `quarantined` reprobes and is left automatically by a stable trial.) `status()` keeps its current keys and adds `consecutive_health_failures`.
 ### 8.3 D3 HTTP adapter server
 
 Fixes R27, R28. `HttpAdapter` frontends use `ThreadingHTTPServer` (`daemon_threads = True`) and a handler subclass created per adapter instance (`type(f"_Handler_{id(self)}", (_RequestHandler,), {"adapter": self})`), so two frontends in one process each answer only their own requests.
@@ -342,10 +342,10 @@ Fixes R27, R28. `HttpAdapter` frontends use `ThreadingHTTPServer` (`daemon_threa
 Fixes N-D. `GET /health` on an HTTP frontend reports backend health only when that adapter has a `backend_url`; otherwise it reports the frontend's own liveness: 200 with `{"status": "healthy", "message": "frontend running"}`.
 ### 8.5 D5 Direction coercion
 
-Fixes R33 in code as well as docs. Every adapter constructor accepts `InterfaceDirection` or its string value (`"frontend"`, `"backend"`, `"bidirectional"`); strings are converted with `InterfaceDirection(value)`; any other value raises `ValueError`.
+Fixes R33 in code as well as docs. Every adapter constructor accepts `InterfaceDirection` or its string value (`"frontend"`, `"backend"`, `"bidirectional"`); strings are converted with `InterfaceDirection(value)`; any other value raises `ValueError` (superseded by F17: it warns and uses that adapter's default direction).
 ### 8.6 D6 CLI adapter is backend-only
 
-Fixes R30 part. `CliAdapter`'s default direction becomes `BACKEND`; constructing it with `FRONTEND` or `BIDIRECTIONAL` raises `ValueError("CliAdapter supports BACKEND only")`. The `NOT_IMPLEMENTED` frontend path is removed.
+Fixes R30 part. `CliAdapter`'s default direction becomes `BACKEND`; constructing it with `FRONTEND` or `BIDIRECTIONAL` raises `ValueError("CliAdapter supports BACKEND only")` (superseded by F17: it warns and uses `BACKEND`). The `NOT_IMPLEMENTED` frontend path is removed.
 ### 8.7 D7 Pipe adapter frontend and backend binding
 
 Fixes R30 part, R31 part. `PipeAdapter`'s default direction becomes `BACKEND`. With `FRONTEND` or `BIDIRECTIONAL`, `start()` begins a frontend loop on a daemon thread that reads JSON lines `{"action","payload"}` from `in_stream` and writes `{"action","payload"}` reply lines to `out_stream` (constructor params, defaults `sys.stdin.buffer` and `sys.stdout.buffer`), calling the registered request handler; EOF ends the loop. `DaemonWrapper.start()` calls `backend.set_process(proc)` after spawning when the backend has `set_process`, and does the same after each restart.

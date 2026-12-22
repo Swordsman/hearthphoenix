@@ -752,8 +752,8 @@
         "stop() gracefully stops frontends, backend, kills daemon",
         "status() returns: daemon_pid, daemon_status, state, frontends (name->enabled->connected), backend_health, file_monitor_health",
         "toggle_frontend(name, enabled) enables/disables at runtime",
-        "Crash loop detection: after N crashes, enters unrecoverable state",
-        "States: cold, running, degraded, unrecoverable (mirrors Supervisor)",
+        "Crash loop detection: after N crashes, enters unrecoverable state [0.3.0: unrecoverable replaced by quarantined, which reprobes; spec_v1.0.0 5.2.17]",
+        "States: cold, running, degraded, unrecoverable (mirrors Supervisor) [0.3.0: unrecoverable replaced by quarantined, which reprobes; spec_v1.0.0 5.2.17]",
         "Health aggregation: backend health is canonical for state machine"
       ],
       "metadata": {
@@ -1045,8 +1045,8 @@
         "Test: stop kills daemon, stops all adapters",
         "Test: status includes daemon PID, state, frontend states, backend health, file monitor health",
         "Test: toggle_frontend disables/enables individual frontend",
-        "Test: crash loop detection escalates to unrecoverable",
-        "Test: state transitions: cold -> running -> degraded -> unrecoverable",
+        "Test: crash loop detection escalates to unrecoverable [0.3.0: unrecoverable replaced by quarantined, which reprobes; spec_v1.0.0 5.2.17]",
+        "Test: state transitions: cold -> running -> degraded -> unrecoverable [0.3.0: unrecoverable replaced by quarantined, which reprobes; spec_v1.0.0 5.2.17]",
         "Test: health aggregation — backend health drives state, frontend health is advisory"
       ],
       "metadata": {
