@@ -165,6 +165,8 @@ failure ──► classify ──► entry rung ──► rung available? ──
 restart ──► rollback ──► older ──► clean ──► quarantine (always available)
 ```
 
+The rungs, in default order: `restart`, `rollback`, `older`, `clean`, `quarantine`.
+
 | Class | Rule | Entry rung | Why |
 |-------|------|------------|-----|
 | `not_found` | exit 126/127 or `ENOENT`/`EACCES` at spawn | `rollback` | restarting a missing binary is pointless |
@@ -185,8 +187,10 @@ Quarantine stops spending effort without giving up: no worker runs, `quarantined
 recorded, and every `reprobe_interval` the host makes one trial from its last known good
 checkpoint. For `not_found` the trial is skipped (`reprobe_skipped`) until the command
 resolves again. A trial that stays healthy for `stable_after` recovers; one that fails waits for
-the next reprobe. This replaced the old terminal `unrecoverable` state, which stopped and waited
-for an operator who might never come.
+the next reprobe.
+
+`quarantined` replaced the old terminal `unrecoverable` state, which stopped and waited for an
+operator who might never come.
 
 ### Hosts
 

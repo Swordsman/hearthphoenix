@@ -95,3 +95,154 @@ def test_runnable_block(path, line, body, tmp_path):
             proc.kill()
             proc.wait()
     assert proc.returncode == 0, f"{path.relative_to(REPO)}:{line} failed:\n{out}"
+
+
+# -- facts the docs state, checked against the code -----------------------------
+
+
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _api() -> str:
+    return _text(REPO / "readme-docs" / "API.md")
+
+
+def test_version_is_documented():
+    import hearthphoenix
+
+    assert f"Version:** {hearthphoenix.__version__}" in _text(REPO / "AGENTS.md")
+    assert f"Version {hearthphoenix.__version__}" in _text(REPO / "README.md")
+    assert f"Version {hearthphoenix.__version__}" in _api()
+
+
+def test_every_public_name_is_in_api_reference():
+    import hearthphoenix
+
+    api = _api()
+    missing = [name for name in hearthphoenix.__all__ if f"`{name}`" not in api]
+    assert missing == []
+
+
+def test_documented_env_vars_exist_in_code():
+    """Catches stale names such as HEARTH_PHOENIX_FILE_PATH (recon R35)."""
+    code = "\n".join(_text(p) for p in [*(REPO / "hearthphoenix").rglob("*.py"),
+                                        REPO / "tests" / "conftest.py"])
+    documented = set()
+    for path in CURRENT_DOCS:
+        documented |= set(re.findall(r"HEARTH_PHOENIX_[A-Z_]*[A-Z]", _text(path)))
+    unknown = sorted(v for v in documented if v not in code)
+    assert unknown == []
+    assert "HEARTH_PHOENIX_FLEET_ROOT" in documented
+
+
+def test_recovery_defaults_table_matches_policy():
+    from hearthphoenix import RecoveryPolicy
+
+    policy = RecoveryPolicy()
+    rows = dict(re.findall(r"^\| `(\w+)` \| ([^|]+?) \|", _api(), re.M))
+    for key in ("restart_tries", "stable_after", "quick_death", "post_change_window",
+                "reprobe_interval", "max_older"):
+        assert key in rows, key
+        assert float(rows[key]) == float(getattr(policy, key)), key
+    assert rows["ladder"].strip("`") == str(list(policy.ladder)).replace("'", '"')
+
+
+def test_recovery_vocabulary_matches_engine():
+    from hearthphoenix import FailureClass
+    from hearthphoenix.recovery import EVENTS, RUNGS
+
+    for path in (REPO / "readme-docs" / "API.md", REPO / "readme-docs" / "ARCHITECTURE.md",
+                 REPO / "readme-docs" / "USAGE.md"):
+        text = _text(path)
+        for word in (*EVENTS, *RUNGS, *(fc.value for fc in FailureClass)):
+            assert re.search(rf"[`\"]{word}[`\"]", text), (path.name, word)
+
+
+def test_downgrade_names_match_engine():
+    from hearthphoenix import DowngradeEngine
+
+    api = _api()
+    for op, reasons in DowngradeEngine._downgrade_rules().items():
+        for reason in reasons:
+            assert f"`{reason}`" in api, (op, reason)
+
+
+def test_transport_names_match_endpoint_factory():
+    from hearthphoenix.worker.endpoints import ACCEPTED_TRANSPORTS
+
+    for path in (REPO / "AGENTS.md", REPO / "readme-docs" / "API.md"):
+        text = _text(path)
+        for name in ACCEPTED_TRANSPORTS:
+            assert f"`{name}`" in text, (path.name, name)
+
+
+def test_probe_types_match_health_loop():
+    from hearthphoenix.fleet_health import PROBE_TYPES
+
+    for kind in PROBE_TYPES:
+        assert f'"type": "{kind}"' in _api(), kind
+
+
+def test_cli_surface_is_documented():
+    from hearthphoenix import cli
+
+    agents = _text(REPO / "AGENTS.md")
+    for sub in ("fleet", "bootstrap", "mcp", "herd"):
+        assert f"hearthphoenix {sub}" in agents
+    raw = ("--fifo", "--state", "--graceful-timeout", "--respawn", "--config-hash",
+           "--reprobe-interval")
+    for flag in raw:
+        assert flag in agents, flag
+    for flag, _dest, _append in cli.LAUNCH_FLAGS:
+        assert flag in agents, flag
+
+
+def test_supervisor_states_are_documented_as_coded():
+    """S7 and F16: the documented states are the coded ones; unrecoverable is gone."""
+    from hearthphoenix.supervisor import Supervisor
+
+    coded = re.findall(r"^\s*(\w+)\s+\u2014", Supervisor.state.__doc__, re.M)
+    assert coded == ["cold", "running", "updated", "rolling_back", "degraded", "quarantined"]
+    for path in (REPO / "AGENTS.md", REPO / "readme-docs" / "API.md"):
+        text = _text(path)
+        for state in coded:
+            assert f"`{state}`" in text, (path.name, state)
+
+
+def test_unrecoverable_only_mentioned_as_replaced():
+    for path in CURRENT_DOCS:
+        for line in _text(path).splitlines():
+            if "unrecoverable" in line:
+                assert "quarantined" in line, f"{path.name}: {line.strip()}"
+
+
+STALE = ("HEARTH_PHOENIX_FILE_PATH", "record_failure", "health_error", "state_transfer_crash",
+         ".details", "latency:", "snapshot-YYYYMMDD", 'direction="frontend"',
+         'direction="backend"', '@precondition("', '@contract("', "worker-YYYYMMDD")
+
+
+def test_no_stale_api_in_current_docs():
+    for path in CURRENT_DOCS:
+        text = _text(path)
+        found = [token for token in STALE if token in text]
+        assert found == [], path.name
+
+
+def test_worker_main_guard_note():
+    """Contract verification imports the worker file, so docs tell workers to guard start()."""
+    for path in (REPO / "README.md", REPO / "AGENTS.md", REPO / "readme-docs" / "USAGE.md",
+                 REPO / "readme-docs" / "API.md"):
+        text = _text(path)
+        assert 'if __name__ == "__main__":' in text and "import" in text, path.name
+
+
+def test_phase2_checklist_uses_operation_enum():
+    text = _text(REPO / "PHASE2_CHECKLIST.md")
+    assert "@contract(Operation.STOP)" in text
+    assert '@contract("' not in text
+
+
+def test_backup_readme_has_historical_header():
+    first = _text(REPO / "readme-docs-backup" / "README.md").splitlines()[0]
+    assert first.startswith("> Historical backup, not maintained")

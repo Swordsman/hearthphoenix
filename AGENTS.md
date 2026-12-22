@@ -81,8 +81,9 @@ interrupted update roll back on the next `start()`.
 
 Supervisor states: `cold`, `running`, `updated` (new version spawned, health pending),
 `rolling_back`, `degraded` (rollback failed; recovery under way), `quarantined` (ladder
-exhausted; no worker runs except scheduled reprobe trials). The old terminal `unrecoverable`
-state no longer exists anywhere in the code; `quarantined` replaced it and re-arms by itself.
+exhausted; no worker runs except scheduled reprobe trials).
+`quarantined` replaced the old terminal `unrecoverable` state, which is no longer emitted;
+quarantine reprobes on a schedule and re-arms by itself.
 
 ## Technology Stack
 
