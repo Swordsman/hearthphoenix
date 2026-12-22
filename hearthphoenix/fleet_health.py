@@ -357,6 +357,23 @@ def _started_at(daemon: dict) -> float | None:
     return time.time() - max(since_boot - jiffies / hz, 0.0)
 
 
+def _annotate(decision: Decision, target: dict | None,
+              err: Exception | None) -> list[dict]:
+    """The decision's events, with the step the host took recorded in the
+    ``failure`` event's detail as ``decision`` (action, attempt, target
+    daemon_cmd for rollback/older, error when the step failed)."""
+    events = decision.events
+    for ev in events:
+        if ev.get("event") == "failure":
+            detail = dict(ev.get("detail") or {})
+            detail["decision"] = {
+                "action": decision.action, "attempt": decision.attempt,
+                "target": None if target is None else target.get("daemon_cmd"),
+                "error": None if err is None else str(err)}
+            ev["detail"] = detail
+    return events
+
+
 def _host_defaults() -> dict:
     """Fresh host bookkeeping persisted beside the ladder in recovery.json.
 
@@ -438,6 +455,7 @@ class FleetHealthLoop:
         self._policies: dict[str, tuple[str, RecoveryPolicy]] = {}
         self._starts: dict[str, tuple[int, float]] = {}
         self._healthy_since: dict[str, tuple[int, float]] = {}
+        self._statuses: dict[str, str | None] = {}
         self._fleet_cfg_cache: tuple[Any, Any] | None = None
         self.relaunched: dict[str, BootstrapHandle] = {}
         self._lock_held = False
@@ -633,8 +651,10 @@ class FleetHealthLoop:
         if isinstance(action, int) and prev < action <= gen:
             return
         le = (obs.state or {}).get("last_exit")
-        if isinstance(le, dict) and le.get("cause") == "died":
+        was_stopped = self._statuses.get(obs.name) == "stopped"
+        if isinstance(le, dict) and le.get("cause") == "died" and not was_stopped:
             return  # a bootstrap respawn; the death is counted by _note_deaths
+        # A stopped bootstrap never respawns by itself: someone asked it to.
         self._rearm(obs, r, "operator restart")
 
     def _uptime(self, obs: Observation, le: dict) -> float | None:
@@ -728,8 +748,10 @@ class FleetHealthLoop:
         for _ in range(MAX_ACTIONS_PER_TICK):
             decision = r.ladder.on_failure(
                 failure, lambda rung: self._available(obs, r, rung))
-            self._emit(obs, r, decision.events)
-            err = self._act(obs, r, decision, ctx)
+            target = (self._next_checkpoint(obs, r)
+                      if decision.action in ("rollback", "older") else None)
+            err = self._act(obs, r, decision, ctx, target)
+            self._emit(obs, r, _annotate(decision, target, err))
             if err is None:
                 return decision
             logger.warning("service %s: recovery %s failed: %s",
@@ -743,8 +765,9 @@ class FleetHealthLoop:
         return decision
 
     def _act(self, obs: Observation, r: _ServiceRecovery, decision: Decision,
-             ctx: str) -> Exception | None:
-        """Perform one ladder action; return the error when it failed."""
+             ctx: str, target: dict | None = None) -> Exception | None:
+        """Perform one ladder action (*target*: the checkpoint for
+        rollback/older); return the error when it failed."""
         try:
             if decision.action == "restart":
                 if ctx == "unhealthy":
@@ -753,7 +776,7 @@ class FleetHealthLoop:
                     self._relaunch(obs, r, obs.meta or {})
                 # ctx "died": the bootstrap's own F1 backoff respawn is the restart
             elif decision.action in ("rollback", "older"):
-                self._roll_to(obs, r, self._next_checkpoint(obs, r))
+                self._roll_to(obs, r, target)
             elif decision.action == "clean":
                 self._clean(obs, r)
                 self._relaunch(obs, r, obs.meta or {})
@@ -1072,6 +1095,7 @@ class FleetHealthLoop:
                 self._enforce_quarantine(obs, r)
             self._check_stable(obs, r, healthy)
         state = self._save(obs, r)
+        self._statuses[name] = st_status
         if r.ladder.quarantined:
             status = "quarantined"
         elif state.get("engaged") and r.ladder.rung != "restart":

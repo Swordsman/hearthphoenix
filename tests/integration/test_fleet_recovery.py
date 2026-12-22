@@ -339,7 +339,7 @@ def test_fixture_quarantine_then_rearm(env):
     statuses = [s for s in seen + [health_status(fleet, "svc")] if s]
     assert "quarantined" in statuses and statuses[-1] == "healthy"
     names = events(fleet, "svc")
-    assert "quarantine" in names and "rearm" in names
+    assert "quarantine" in names and "rearm" in names, event_list(fleet, "svc")
     assert names.index("rearm") > names.index("quarantine")
     assert running_argv(fleet, "svc") == GOOD
 

@@ -214,6 +214,27 @@ def test_operator_restart_rearms(fleet, cmds):
     assert names(d)[-1] == "rearm"
 
 
+def test_operator_restart_of_quarantined_service_rearms(fleet, cmds):
+    """An operator FIFO restart of a quarantined (stopped) bootstrap re-arms
+    even when the last death was died: a stopped bootstrap never respawns
+    by itself."""
+    d = make_service(fleet.root, "a", status="stopped", generation=5,
+                     meta=svc_meta())
+    died(d, 5)
+    (d / "recovery.json").write_text(json.dumps(
+        {**quarantined_state(time.time()),
+         "host": {"bootstrap_pid": os.getpid(),
+                  "last_death": [5, json.loads((d / "state.json").read_text())
+                                 ["last_exit"]["at"]]}}))
+    loop = loop_for(fleet, "a", [HEALTHY])
+    assert loop.tick()["a"]["status"] == "quarantined"
+    update_state(d, status="running")
+    set_gen(d, 6)  # FleetManager.restart -> FIFO restart spawns
+    rec = loop.tick()["a"]
+    assert rec["status"] == "healthy" and names(d) == ["rearm"]
+    assert cmds == []  # the operator's daemon is not stopped again
+
+
 def test_ladder_persists_across_loop_restart(fleet, cmds):
     """Replaces test_degraded_persists_across_loop_restart: recovery.json
     carries the ladder; a new loop keeps the service quarantined and issues
@@ -347,6 +368,8 @@ def test_rollback_writes_checkpoint_back_and_is_reversible(fleet, cmds):
     assert rec["status"] == "degraded" and rec["recovery"]["rung"] == "rollback"
     ev = events(d)
     assert (ev[0]["event"], ev[0]["failure_class"]) == ("failure", "post_change")
+    assert ev[0]["detail"]["decision"] == {"action": "rollback", "attempt": 1,
+                                           "target": GOOD, "error": None}
     assert "escalate" not in names(d)  # entered at rollback, not climbed
     assert recovery(d)["host"]["tried"] == [record_fingerprint(svc_meta(BAD))]
 
@@ -406,7 +429,10 @@ def test_failed_relaunch_climbs_instead_of_repeating(fleet, cmds, monkeypatch):
     assert rec["status"] == "quarantined"
     assert cmds == [("launch-failed",)]
     fails = [e for e in events(d) if e["event"] == "failure"]
+    assert fails[0]["detail"]["decision"]["action"] == "restart"
+    assert "no such cwd" in fails[0]["detail"]["decision"]["error"]
     assert fails[1]["failure_class"] == "not_found"
+    assert fails[1]["detail"]["decision"]["action"] == "quarantine"
     assert fails[1]["detail"]["spawn_errno"] == errno.ENOENT
 
 
