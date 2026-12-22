@@ -285,7 +285,8 @@ def test_undeclared_operation_is_unknown(tmp_path: Path) -> None:
         # Declared + verified → GUARANTEED
         assert guarantees["stop"] == "GUARANTEED"
 
-        # Undeclared operations → UNKNOWN (implementation behavior)
+        # Undeclared operations → UNKNOWN by design (spec C3): UNKNOWN means
+        # "not checked", the truth for an op neither declared nor tested
         assert guarantees["state_transfer"] == "UNKNOWN"
         assert guarantees["health_check"] == "UNKNOWN"
         assert guarantees["hotswap"] == "UNKNOWN"

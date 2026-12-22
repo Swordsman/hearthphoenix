@@ -102,28 +102,47 @@ class WorkerContract(Contract):
                 ...
     """
 
-    _contracts: dict[Operation, Callable[..., Any]]
+    _contracts: dict[Operation, list[Callable[..., Any]]]
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         # Each subclass gets its own registry so siblings don't collide.
-        cls._contracts = {}
-        # Auto-populate from methods decorated with @contract
-        for attr_name in dir(cls):
-            attr = getattr(cls, attr_name, None)
-            if callable(attr) and hasattr(attr, "_contract_operation"):
-                op = getattr(attr, "_contract_operation")
-                cls._contracts[op] = attr
+        # Walk the MRO from base to subclass and each class __dict__ in
+        # definition order; a same-named method in a subclass replaces the
+        # inherited entry in place (or drops it if no longer a contract).
+        entries: dict[str, tuple[Operation, Callable[..., Any]] | None] = {}
+        for klass in reversed(cls.__mro__):
+            for attr_name, attr in klass.__dict__.items():
+                if attr_name in entries or callable(attr) and hasattr(
+                    attr, "_contract_operation"
+                ):
+                    if callable(attr) and hasattr(attr, "_contract_operation"):
+                        entries[attr_name] = (attr._contract_operation, attr)
+                    else:
+                        entries[attr_name] = None
+        registry: dict[Operation, list[Callable[..., Any]]] = {}
+        for entry in entries.values():
+            if entry is not None:
+                registry.setdefault(entry[0], []).append(entry[1])
+        cls._contracts = registry
 
     def get_contract(self, operation: Operation) -> Callable[..., Any] | None:
-        """Return the registered method for *operation*, or *None*.
+        """Return the first registered method for *operation*, or *None*.
 
         The returned callable is a bound method of *self*.
         """
-        func = self._contracts.get(operation)
-        if func is not None:
-            return func.__get__(self, type(self))
+        funcs = self._contracts.get(operation)
+        if funcs:
+            return funcs[0].__get__(self, type(self))
         return None
+
+    def get_contracts(self, operation: Operation) -> list[Callable[..., Any]]:
+        """Return all registered methods for *operation*, bound to *self*.
+
+        Order is MRO definition order (base classes first).  Empty list
+        when *operation* is not declared.
+        """
+        return [f.__get__(self, type(self)) for f in self._contracts.get(operation, [])]
 
 
 def contract(operation: Operation) -> Callable[[F], F]:
@@ -259,8 +278,9 @@ class ContractVerifier:
             "for name in dir(mod):\n"
             "    obj = getattr(mod, name)\n"
             "    if isinstance(obj, type) and issubclass(obj, WorkerContract) and obj is not WorkerContract:\n"
-            "        for op, method in obj._contracts.items():\n"
-            "            results.append(op.label)\n"
+            "        for op in obj._contracts:\n"
+            "            if op.label not in results:\n"
+            "                results.append(op.label)\n"
             "print('\\n'.join(results))\n"
         )
         try:
@@ -306,9 +326,10 @@ class ContractVerifier:
             "    obj = getattr(mod, name)\n"
             "    if isinstance(obj, type) and issubclass(obj, WorkerContract) and obj is not WorkerContract:\n"
             "        instance = obj()\n"
-            "        method = instance.get_contract(target_op)\n"
-            "        if method is not None:\n"
-            "            method()\n"
+            "        methods = instance.get_contracts(target_op)\n"
+            "        if methods:\n"
+            "            for method in methods:\n"
+            "                method()\n"
             "            found = True\n"
             "            break\n"
             "if not found:\n"
