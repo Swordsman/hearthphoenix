@@ -7,7 +7,6 @@ import os
 import socket
 import tempfile
 import threading
-import time
 import uuid
 
 import pytest
@@ -20,14 +19,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def mock_worker(socket_path: str):
-    """Run a mock worker that responds to health requests over a Unix socket."""
-    if os.path.exists(socket_path):
-        os.unlink(socket_path)
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.bind(socket_path)
-    s.listen(1)
-    s.settimeout(5.0)
+def mock_worker(s: socket.socket, socket_path: str):
+    """Serve health requests on an already-listening Unix socket."""
+    s.settimeout(30.0)
     try:
         while True:
             try:
@@ -59,12 +53,13 @@ def socket_transport():
         tempfile.gettempdir(), f"test_hearthphoenix_{uuid.uuid4().hex}.sock"
     )
     t = SocketTransport(socket_path=path)
-    thread = threading.Thread(target=mock_worker, args=(path,), daemon=True)
+    # Bind and listen before the client exists, so connect() can never race
+    # the server thread's startup.
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    srv.listen(8)
+    thread = threading.Thread(target=mock_worker, args=(srv, path), daemon=True)
     thread.start()
-    for _ in range(100):
-        if os.path.exists(path):
-            break
-        time.sleep(0.01)
     yield t
     t.on_supervisor_stop()
 
