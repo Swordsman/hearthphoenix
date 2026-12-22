@@ -137,6 +137,7 @@ def test_bootstrap_module_help(venv, tmp_path):
              cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     assert "usage" in r.stdout.lower()
+    assert "found in sys.modules" not in r.stderr
 
 
 def test_installed_copy_imports_all_names_stdlib_only(venv, tmp_path):

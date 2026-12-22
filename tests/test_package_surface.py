@@ -174,3 +174,35 @@ def test_import_loads_only_stdlib():
                        text=True, env=env, timeout=60, cwd=str(REPO))
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == ""
+
+
+# -- lazy loading ----------------------------------------------------------------
+
+def _run_py(code_or_args: list[str]) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["PYTHONPATH"] = str(REPO)
+    return subprocess.run([sys.executable, *code_or_args], capture_output=True,
+                          text=True, env=env, timeout=60, cwd=str(REPO))
+
+
+def test_import_is_lazy():
+    r = _run_py(["-c", "import sys, hearthphoenix\n"
+                 "print(sorted(m for m in sys.modules if m.startswith('hearthphoenix.')))"])
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "[]"
+
+
+def test_unknown_attribute_raises_attribute_error():
+    with pytest.raises(AttributeError, match="no_such_name"):
+        hearthphoenix.no_such_name  # noqa: B018
+
+
+def test_dir_lists_public_names():
+    assert set(hearthphoenix.__all__) <= set(dir(hearthphoenix))
+
+
+def test_bootstrap_module_runs_without_double_import_warning():
+    """python -m hearthphoenix.bootstrap (how BootstrapHandle launches it) loads the module once."""
+    r = _run_py(["-W", "error::RuntimeWarning", "-m", "hearthphoenix.bootstrap", "--help"])
+    assert r.returncode == 0, r.stderr
+    assert "found in sys.modules" not in r.stderr
