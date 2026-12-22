@@ -17,9 +17,7 @@ H, U = HealthStatus.HEALTHY, HealthStatus.UNHEALTHY
 
 
 def _write_state(d, pid, start):
-    # Both the current keys and the F0 schema shape, so the pid probe is
-    # exercised whichever schema the bootstrap handle reads.
-    st = {"status": "running", "daemon_pid": pid, "daemon_start": start,
+    st = {"status": "running",
           "daemon": {"pid": pid, "pgid": pid, "start_jiffies": start, "generation": 1},
           "generation": 1}
     (d / "state.json").write_text(json.dumps(st))

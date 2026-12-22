@@ -101,6 +101,6 @@ def test_daemon_alive_rejects_pid_reuse(handle):
     assert handle.daemon_alive()
     # Simulate PID reuse: state claims a wrong start-time identity
     st = handle.state()
-    st["daemon_start"] = (st["daemon_start"] or 0) + 999999
+    st["daemon"]["start_jiffies"] = (st["daemon"]["start_jiffies"] or 0) + 999999
     handle.state_path.write_text(json.dumps(st))
     assert not handle.daemon_alive()

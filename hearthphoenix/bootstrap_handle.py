@@ -83,7 +83,7 @@ class BootstrapHandle:
     @property
     def daemon_pid(self) -> int | None:
         try:
-            return self.state().get("daemon_pid")
+            return (self.state().get("daemon") or {}).get("pid")
         except BootstrapError:
             return None
 
@@ -105,10 +105,11 @@ class BootstrapHandle:
             st = self.state()
         except BootstrapError:
             return False
-        pid = st.get("daemon_pid")
+        d = st.get("daemon") or {}
+        pid = d.get("pid")
         if not pid:
             return False
-        return same_process(pid, st.get("daemon_start"))
+        return same_process(pid, d.get("start_jiffies"))
 
     def wait_for_daemon(self, timeout: float = 10.0,
                         exclude_pid: int | None = None) -> int:

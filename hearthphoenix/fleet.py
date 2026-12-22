@@ -87,10 +87,10 @@ class FleetManager:
             "name": name,
             "bootstrap_alive": handle.bootstrap_alive(),
             "daemon_alive": handle.daemon_alive(),
-            "daemon_pid": st.get("daemon_pid"),
+            "daemon_pid": (st.get("daemon") or {}).get("pid"),
             "restarts": st.get("restarts", 0),
             "reaped_children": st.get("reaped", []),
-            "stopping": st.get("stopping", False),
+            "stopping": st.get("status") == "stopped",
         }
 
     def status_all(self) -> Dict[str, dict]:
