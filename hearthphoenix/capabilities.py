@@ -42,7 +42,14 @@ class CapabilityScanner:
     """Introspect Python scripts and processes for HearthPhoenix capabilities."""
 
     _HEALTH_NAMES = {"health", "health_check", "status"}
-    _STATE_NAMES = {"serialize_state", "deserialize_state", "checkpoint", "restore"}
+    _STATE_NAMES = {
+        "serialize_state",
+        "deserialize_state",
+        "serialize",
+        "deserialize",
+        "checkpoint",
+        "restore",
+    }
 
     def scan_script(self, script_path: Path) -> CapabilityReport:
         """Introspect a Python script to detect capabilities."""
@@ -222,10 +229,10 @@ class CapabilityScanner:
 
     def _has_health_check(self, nodes: list[ast.AST]) -> bool:
         for node in nodes:
-            if isinstance(node, ast.FunctionDef) and node.name in self._HEALTH_NAMES:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in self._HEALTH_NAMES:
                 return True
             # FastAPI / Flask decorators: @app.get('/health') or @app.route('/health')
-            if isinstance(node, ast.FunctionDef):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for decorator in node.decorator_list:
                     if isinstance(decorator, ast.Call):
                         dec_func = decorator.func
@@ -250,7 +257,7 @@ class CapabilityScanner:
 
     def _has_state_serialization(self, nodes: list[ast.AST]) -> bool:
         for node in nodes:
-            if isinstance(node, ast.FunctionDef) and node.name in self._STATE_NAMES:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in self._STATE_NAMES:
                 return True
         return False
 
@@ -287,7 +294,7 @@ class CapabilityScanner:
         if "contract" in imported_names:
             return True
         for node in nodes:
-            if isinstance(node, ast.FunctionDef):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for decorator in node.decorator_list:
                     if isinstance(decorator, ast.Call):
                         dec_func = decorator.func
