@@ -16,8 +16,20 @@ wires these into an actual MCP transport).
 from __future__ import annotations
 
 import inspect
+import json
+import logging
+import types
 import typing
 from typing import Any, Callable, Dict, List, Optional, get_args, get_origin
+
+logger = logging.getLogger(__name__)
+
+# Origins that mean "one of these types": typing.Union / Optional[X], and
+# PEP 604 ``X | Y`` (types.UnionType), which the package's own code uses.
+_UNION_ORIGINS = (typing.Union, types.UnionType)
+
+# Sentinel for "no JSON-safe default" (None itself is a valid default).
+_NO_DEFAULT = object()
 
 _TYPE_MAP: Dict[Any, str] = {
     str: "string",
@@ -35,14 +47,12 @@ def _json_type(annotation: Any) -> Dict[str, Any]:
     if annotation is inspect.Parameter.empty or annotation is Any:
         return {}
     origin = get_origin(annotation)
-    if origin is typing.Union:
+    if origin in _UNION_ORIGINS:
+        # Optional[X] / X | None: nullable is expressed by omitting
+        # "required"; keep the base type. A union of several real types
+        # has no single JSON type, so it stays unconstrained.
         args = [a for a in get_args(annotation) if a is not type(None)]
-        schema = _json_type(args[0]) if len(args) == 1 else {}
-        if type(None) in get_args(annotation):
-            # Optional[X] — nullable is expressed by omitting "required";
-            # keep the base type here.
-            return schema
-        return schema
+        return _json_type(args[0]) if len(args) == 1 else {}
     if origin in (list, tuple, set):
         item_args = get_args(annotation)
         items = _json_type(item_args[0]) if item_args else {}
@@ -63,10 +73,40 @@ def _json_type(annotation: Any) -> Dict[str, Any]:
     return {}
 
 
-def tool_from_callable(name: str, fn: Callable) -> Dict[str, Any]:
-    """One MCP tool definition for a callable."""
+def _json_default(name: str, pname: str, default: Any) -> Any:
+    """JSON-normalized copy of a parameter default, or _NO_DEFAULT (F8).
+
+    A default is emitted when ``json.dumps`` succeeds (strict: NaN and
+    infinity are not JSON, so they are omitted too). The value is
+    round-tripped so the schema holds plain JSON (a tuple becomes a list)
+    and never aliases a mutable default of the callable. An unserializable
+    default is omitted, never an error: arbitrary objects must stay
+    servable.
+    """
+    try:
+        return json.loads(json.dumps(default, allow_nan=False))
+    except (TypeError, ValueError, RecursionError) as exc:
+        logger.debug("tool %s: default of %r not JSON-serializable (%s); "
+                     "omitted from schema", name, pname, exc)
+        return _NO_DEFAULT
+
+
+def _description(name: str, fn: Callable) -> str:
+    """First docstring paragraph, line-wrapping collapsed; else the name."""
     doc = inspect.getdoc(fn) or ""
-    description = doc.split("\n\n")[0].strip() if doc else name
+    first = doc.split("\n\n")[0]
+    return " ".join(first.split()) or name
+
+
+def tool_from_callable(name: str, fn: Callable) -> Dict[str, Any]:
+    """One MCP tool definition for a callable.
+
+    Description: the docstring's first paragraph. Each parameter's schema
+    comes from its type hint (an unannotated parameter keeps ``{}``, which
+    is not an error) plus ``"default"`` when its default is
+    JSON-serializable. Parameters without a default are required.
+    """
+    description = _description(name, fn)
     properties: Dict[str, Any] = {}
     required: List[str] = []
     try:
@@ -83,9 +123,14 @@ def tool_from_callable(name: str, fn: Callable) -> Dict[str, Any]:
                 continue
             if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
                 continue
-            properties[pname] = _json_type(hints.get(pname, param.annotation))
+            prop = dict(_json_type(hints.get(pname, param.annotation)))
             if param.default is inspect.Parameter.empty:
                 required.append(pname)
+            else:
+                default = _json_default(name, pname, param.default)
+                if default is not _NO_DEFAULT:
+                    prop["default"] = default
+            properties[pname] = prop
     schema: Dict[str, Any] = {"type": "object", "properties": properties}
     if required:
         schema["required"] = required
@@ -123,6 +168,5 @@ def schema_fingerprint(tools: List[Dict[str, Any]]) -> str:
     notified of a tool-list change.
     """
     import hashlib
-    import json
     canonical = json.dumps(tools, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
