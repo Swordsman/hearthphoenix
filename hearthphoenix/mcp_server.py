@@ -24,10 +24,11 @@ import json
 import sys
 from typing import Any, Callable, Dict, Optional, TextIO
 
+from . import __version__
 from .mcp_schema import generate_tools, schema_fingerprint
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "hearthphoenix-worker", "version": "0.2.0"}
+SERVER_INFO = {"name": "hearthphoenix-worker", "version": __version__}
 
 # JSON-RPC error codes
 PARSE_ERROR = -32700
