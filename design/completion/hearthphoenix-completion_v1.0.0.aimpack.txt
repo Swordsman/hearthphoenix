@@ -3,7 +3,7 @@ Content-Type: multipart/mixed; boundary="1wzk3"
 X-Aimpack-Version: 1.1.0
 X-Aimpack-Container-Id: a69f81d7-7320-4f76-acb8-05ea642c6f2d
 X-Aimpack-Created: 2026-12-22T03:58:25Z
-X-Aimpack-Container-Checksum-SHA256: 7e5ce33c277a25d4f09d832242f4041d1bf55aa962f2a10ab3fe0323864cef9b
+X-Aimpack-Container-Checksum-SHA256: 6ba12d842df425769dcd2c1dbb99781dd74f6193248b4fe7988b09b2563b2eba
 
 --1wzk3
 Content-Type: text/x-aimpack-meta; role=preamble
@@ -2555,6 +2555,508 @@ Every recon item maps to exactly one decision. The pattern is the mission's rule
 ## 17. Open questions
 
 All decisions needed to start building are made; the first test run will raise new questions, as it always does. The seven executor decisions above await the owner's review. The gaps the first cold read found are resolved in the spec.
+
+
+--1wzk3
+Content-Type: text/x-diff
+X-Aimpack-Patch-Target: mission_v1.0.0.md
+X-Aimpack-Sequence: 1
+X-Aimpack-Patch-Direction: forward
+X-Aimpack-Patch-Message: F16 recovery ladder, F17 defaults rule, scenarios 12-13, supersession notes
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+--- a/mission_v1.0.0.md
++++ b/mission_v1.0.0.md
+@@ -60,6 +60,8 @@
+ - Every layer derives decisions from observed current state, never from cached assumptions, and every command that could act on the wrong incarnation carries a generation guard.
+ - A bootstrap has at most one daemon process tree at any time; stopping or cycling a daemon leaves no survivor from its process group.
+ - A generation number for a service never goes backward.
++- No runtime step waits on a human. Every recovery decision is made ahead of time: failures are classified from what is observable, a failing action is never repeated indefinitely but escalated to a different one, every recovery step is checkpointed and reversible, and events are emitted for watchers without depending on them.
++- A missing or unset setting never blocks: the code picks a sensible default, warns naming the setting and the value, and proceeds; it raises only where proceeding would do damage.
+ - A supervised update either commits a healthy new version or leaves the safe version running (or reports, without hiding it, that it could not); every update result carries a health result object.
+ - No test, example or command leaves a stray process running after it finishes, including when it fails.
+ - Each JSON state file has exactly one writing component and is written atomically; every reader treats a missing or corrupt file as absent, never as a crash.
+
+
+--1wzk3
+Content-Type: text/x-diff
+X-Aimpack-Patch-Target: spec_v1.0.0.md
+X-Aimpack-Sequence: 2
+X-Aimpack-Patch-Direction: forward
+X-Aimpack-Patch-Message: F16 recovery ladder, F17 defaults rule, scenarios 12-13, supersession notes
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+--- a/spec_v1.0.0.md
++++ b/spec_v1.0.0.md
+@@ -135,7 +135,7 @@
+ Fixes R41. `tool_from_callable` writes `"default": <value>` for every parameter whose default is JSON-serializable (`json.dumps` succeeds); non-serializable defaults are omitted. An unannotated parameter keeps the empty schema `{}` and is not an error: `hearthphoenix mcp MODULE:CLASS` must wrap arbitrary objects, and a schema-generation error would make unannotated code unservable. This rejects the work order's "schema-gen error" expectation.
+ #### 5.2.10 F9 Pipe transport under a bootstrap.
+ 
+-`BootstrapLifecycle.spawn(cmd, config)` raises `ValueError("pipe transports cannot run under a bootstrap")` when `config["HEARTH_PHOENIX_TRANSPORT"]` is `pipe` or `pipe_adapter`, because the bootstrap routes daemon stdio to `bootstrap.log`.
++(Superseded by F17, owner decision 2026-12-22: instead of raising, the lifecycle warns and switches that worker to the socket transport on a Unix socket in the service run dir. The original rule follows.) `BootstrapLifecycle.spawn(cmd, config)` raises `ValueError("pipe transports cannot run under a bootstrap")` when `config["HEARTH_PHOENIX_TRANSPORT"]` is `pipe` or `pipe_adapter`, because the bootstrap routes daemon stdio to `bootstrap.log`.
+ #### 5.2.11 F10 Superseded incarnations are not crashes
+ 
+ Resolves cold-read 19; amends fleet §4.3 "Supervisor's code does not change". `BootstrapProcessProxy` gains a read-only attribute `superseded: bool`, true when `poll()` reports exit only because the observed generation moved past the pinned one while a daemon is running. The Supervisor's monitor loop checks `getattr(proc, "superseded", False)`: when true it logs at INFO, records no crash, does not call `rollback_and_restart`, and calls `lifecycle.spawn(cmd, config)` (which takes the adoption attach path) to bind the new incarnation. Direct-Popen workers never set the attribute, so their behavior is unchanged.
+@@ -150,10 +150,72 @@
+ Resolves cold-read 11. `owner.lock` holds `{"pid", "start_jiffies", "token"}` where `token` is a uuid4 hex generated per `BootstrapLifecycle` instance. A claim is refused when the recorded procid is alive and the token differs, even inside one process; it succeeds when the procid is dead (stale) or the token matches (re-claim by the same instance). `watch.lock` uses the same helper with a per-`FleetHealthLoop` token.
+ #### 5.2.15 F14 Health loop and bootstrap backoff
+ 
+-Resolves cold-read 4; amends fleet §4.5. For an `auto`-mode service: (a) while `state.json` status is `backoff`, the loop records `unhealthy` in `health.json` and issues no restart (the bootstrap is already handling it); (b) the loop counts crashes into its `CrashLoopDetector` as: each restart it issues, plus each generation increase it observes that it did not cause (an unrequested respawn), counting the generation delta; (c) on reaching the crash-loop threshold (3 in 600 s) the loop marks the service `degraded` and sends a CAS-guarded FIFO `stop`, so the bootstrap stops respawning; (d) the existing re-arm rule (any observed generation change while degraded clears it) then fires only on an operator `restart`/`spawn`, because a stopped daemon has no unrequested respawns. Grace after generation changes and counter resets stay as the fleet spec says.
++(Items (c) and (d) are superseded by F16, owner decision 2026-12-22: crash loops climb the recovery ladder instead of stopping until an operator acts. (a) and (b) stand, with (b) counting only deaths recorded as `died`.) Resolves cold-read 4; amends fleet §4.5. For an `auto`-mode service: (a) while `state.json` status is `backoff`, the loop records `unhealthy` in `health.json` and issues no restart (the bootstrap is already handling it); (b) the loop counts crashes into its `CrashLoopDetector` as: each restart it issues, plus each generation increase it observes that it did not cause (an unrequested respawn), counting the generation delta; (c) on reaching the crash-loop threshold (3 in 600 s) the loop marks the service `degraded` and sends a CAS-guarded FIFO `stop`, so the bootstrap stops respawning; (d) the existing re-arm rule (any observed generation change while degraded clears it) then fires only on an operator `restart`/`spawn`, because a stopped daemon has no unrequested respawns. Grace after generation changes and counter resets stay as the fleet spec says.
+ #### 5.2.16 F15 Interrupted updates
+ 
+ Resolves cold-read 2, 3. `Supervisor.update()` writes an intent marker `update.intent` (JSON `{"source": str, "pid": int, "started_at": float}`, atomic) in the snapshot directory before it stops the old worker, and deletes it after the commit or rollback decision completes, on every exit path including exceptions. `Supervisor.start()` checks for the marker before spawning: if present and a safe snapshot exists, it calls `self.lifecycle.reset()`, restores the safe version over `worker_path`, deletes the marker, logs a WARNING, and then spawns. `WorkerLifecycle.reset()` is a new method, a no-op for direct workers; `BootstrapLifecycle.reset()` stops the daemon (CAS make-it-stop) if the bootstrap is alive, so the next `spawn` starts the restored code instead of attaching to an unvalidated incarnation. Worker-path replacement (update and rollback) for directories becomes atomic: copy into a sibling temp directory, rename the current target to `<name>.hp-prev`, rename the temp directory to the target, then delete `<name>.hp-prev`; files keep using `os.replace`.
++
++#### 5.2.17 F16 Autonomous recovery ladder
++
++Owner decision, 2026-12-22. No step at runtime waits on a human: a person may never come, so every recovery decision is made ahead of time, here. Five principles govern it. (1) Make the best choice from what is observable. (2) Never repeat the same failing action indefinitely; when an action fails, escalate to a different one. (3) Every recovery action is checkpointed, recorded and reversible. (4) Sensible behavior needs no configuration; configuration may override or reorder. (5) Emit events for whoever is watching, a person or an agent, and depend on none of them. F16 supersedes F14 (c) and (d) (degraded plus a FIFO `stop` until an operator restarts) and the Supervisor's terminal `unrecoverable` state.
++
++**Engine (new module `hearthphoenix/recovery.py`, pure logic plus two small I/O helpers).**
++
++```python
++class FailureClass(str, Enum):
++    NOT_FOUND = "not_found"      # exit 126/127, or spawn raised ENOENT/EACCES
++    POST_CHANGE = "post_change"  # failure within post_change_window of a deliberate change
++    QUICK_DEATH = "quick_death"  # died after less than quick_death seconds of uptime
++    UNHEALTHY = "unhealthy"      # process alive, health checks failing
++    LATE_DEATH = "late_death"    # any other death
++
++@dataclass(frozen=True)
++class Failure:
++    at: float                    # epoch seconds
++    exit_code: int | None
++    signal: int | None
++    uptime: float | None         # seconds the incarnation ran, None if unknown
++    alive: bool                  # process still running (health failure)
++    since_change: float | None   # seconds since the last deliberate change, None if none known
++    spawn_errno: int | None = None
++
++def classify(f: Failure, policy: RecoveryPolicy) -> FailureClass
++```
++
++`classify` applies these rules in order: exit code 126 or 127, or `spawn_errno` in (ENOENT, EACCES), gives NOT_FOUND; `since_change` not None and at most `post_change_window` gives POST_CHANGE; `alive` gives UNHEALTHY; `uptime` not None and below `quick_death` gives QUICK_DEATH; otherwise LATE_DEATH. A deliberate change is an update (Supervisor), a launch or relaunch with a different resurrection record (fleet), or an operator restart; a death the host itself commanded is never a failure.
++
++`RecoveryPolicy` (frozen dataclass, built by `RecoveryPolicy.from_config(dict | None, *, source: str)`) holds, with defaults: `ladder = ("restart", "rollback", "older", "clean", "quarantine")`, `restart_tries = 3`, `stable_after = 300.0`, `quick_death = 10.0`, `post_change_window = 120.0`, `reprobe_interval = 600.0`, `max_older = 3`, `on_degraded: list[str] | None = None` (hook argv), plus host-specific `clean_cmd: list[str] | None` (fleet) and `clean_paths: list[str]` (Supervisor). `from_config` never raises: an unknown key, a wrong type, a negative number, an unknown rung or a ladder without `quarantine` logs one WARNING naming the key and the value used instead and uses the default for that key (`quarantine` is appended when missing so the ladder always ends somewhere that stops spending effort).
++
++`Ladder(policy, state: dict | None = None)` is a state machine. `ladder.on_failure(f: Failure, available: Callable[[str], bool]) -> Decision` returns `Decision(action: str, rung: str, attempt: int, failure_class: FailureClass, events: list[dict])`. Entry rung by class: NOT_FOUND and POST_CHANGE enter at `rollback` (repeating the same missing binary or the same new change is pointless); the other classes enter at `restart`. The ladder never moves down on a failure. Within a rung, `restart` allows `restart_tries` attempts (the host applies its backoff), `older` allows one attempt per older checkpoint up to `max_older`, and every other rung allows one attempt. A rung whose attempts are used up, or that `available(rung)` reports the host cannot perform (no checkpoint for `rollback`/`older`, nothing to clean for `clean`), is skipped with a `rung_skipped` event and the next rung is tried. `quarantine` is always available. `ladder.on_stable(uptime)` called by the host once an incarnation has run healthy for `stable_after` resets the ladder to the bottom and emits `recovered`. `ladder.on_change()` (deliberate change) resets it and emits `rearm`. `ladder.state()` returns a JSON-safe dict that round-trips through the constructor; hosts persist it so a restarted host resumes on the same rung.
++
++Quarantine: the host stops respawning and records `quarantined_since`. `ladder.reprobe_due(now) -> bool` is true every `reprobe_interval` seconds. On a due reprobe the host makes one trial with its last known good checkpoint; for NOT_FOUND it first checks that the command's executable now resolves (`shutil.which` or path exists) and skips the trial (event `reprobe_skipped`) when it does not. A trial that stays healthy for `stable_after` calls `on_stable` (recovered); a trial that fails stays in quarantine until the next reprobe. A deliberate change re-arms at once.
++
++Events: `failure`, `escalate`, `rung_skipped`, `quarantine`, `reprobe`, `reprobe_skipped`, `recovered`, `rearm`. Each event is a dict `{"event", "at", "service", "rung", "attempt", "failure_class", "detail"}`. `emit(events, *, events_path, policy, service, cwd)` appends each as one JSON line to `events_path` (kept to the last 1000 lines), logs it at WARNING (INFO for `recovered`/`rearm`) on logger `hearthphoenix.recovery`, and, when `policy.on_degraded` is set, starts the hook once per event with env `HP_EVENT=<json>` and cwd `cwd`, detached in its own session, stdio to the events file's directory `hook.log`, without waiting; a hook that cannot start logs a WARNING and changes nothing else. The hook is reaped by the host's existing reaping (bootstrap subreaper) or by a 10 s background waiter thread.
++
++**Fleet host (FleetHealthLoop, auto mode).** Checkpoints: whenever `FleetManager.launch` writes a `meta.json` whose resurrection record (`daemon_cmd`, `env`, `cwd`, `config_hash`, `respawn`) differs from the current one, the current record is pushed onto `meta.history.json` (newest first, at most 5) and the change time is stored as `meta.json` `changed_at`. Rungs: `restart` is the bootstrap's own F1 backoff respawn plus the loop's CAS restart for unhealthy-but-alive daemons; `rollback` writes the newest history record back as `meta.json` (pushing the failing record onto history so the step is reversible) and relaunches the service through the resurrection path (F0 `exit`, then launch); `older` walks further history records; `clean` runs `clean_cmd` (cwd the service's cwd, 60 s timeout) when set, then does a fresh bootstrap relaunch from the current record, and is unavailable only when there is neither a `clean_cmd` nor a live bootstrap to replace; `quarantine` sends a CAS-guarded FIFO `stop` and the loop reprobes with a FIFO `spawn`. Failures counted: each generation increase the loop did not cause whose `last_exit.cause` is `died`, each failed restart, each dead bootstrap. `health.json` gains `status` value `quarantined` and a `recovery` object (the ladder state); `degraded` now means "above the restart rung". Ladder state lives in `<service>/recovery.json`; events in `<service>/events.jsonl`. Policy source: `meta.json` `recovery` over fleet root `fleet.json` `recovery` over defaults. Hold-mode services: the loop only reports; the Supervisor runs the ladder.
++
++`state.json` `last_exit` gains `"cause": "died" | "commanded"` (amends F0): `commanded` when the bootstrap killed the daemon because of a FIFO command or SIGTERM, `died` otherwise. Every reader that counts crashes counts only `died`, so an operator stop, restart or exit is never a crash (closes the gap where an operator restart counted toward the limit).
++
++**Supervisor host.** The monitor loop replaces the crash detector's give-up path with a `Ladder`. Rungs: `restart` spawns the current code again; `rollback` restores the safe snapshot over `worker_path` and spawns; `older` restores, newest first, snapshots that were once promoted (snapshot metadata gains `promoted_at: list[float]`; promotion appends) other than the current safe one, up to `max_older`; `clean` deletes the contents of each `clean_paths` entry (never the paths themselves, never outside the paths) and spawns, unavailable when `clean_paths` is empty; `quarantine` sets state `quarantined` (replaces `unrecoverable`, which is no longer emitted), leaves no worker running, and reprobes by spawning the safe snapshot on schedule. A successful `update()` is a deliberate change (`on_change`). `Supervisor(..., recovery: dict | None = None)` takes the policy; `crash_threshold`/`crash_window` stay accepted and map onto `restart_tries` and the class windows with a DeprecationWarning. `status()` gains `"recovery": ladder.state()`. Ladder state persists to `<snapshot_dir>/recovery.json`; events to `<snapshot_dir>/events.jsonl`. Under `BootstrapLifecycle` (hold mode) the Supervisor is the only ladder owner; quarantine uses the lifecycle's CAS stop.
++
++**Bootstrap alone (auto mode, nothing above it).** F1 backoff stays the restart rung. Amends F1: after 10 consecutive quick deaths (or 3 consecutive NOT_FOUND exits), the bootstrap's backoff interval becomes `--reprobe-interval` seconds (default 600) instead of the 30 s cap; status stays `backoff`, `respawn_at` shows the next try, and the switch is logged to `bootstrap.log`. A run that survives `quick_death` resets to the normal schedule. This keeps a standalone bootstrap from spinning forever at 30 s without needing a health loop.
++
++#### 5.2.18 F17 Missing settings never block
++
++Owner decision, 2026-12-22, applies to the whole codebase. A missing, unset or unusable setting never blocks, raises or exits. The code picks the sensible default from context, logs one WARNING that names the setting and the value chosen, and carries on. A hard error remains only where proceeding would itself do damage (run two copies of one service, act on the wrong incarnation, take over a live owner's process, silently drop a command the caller believes was sent, break a contract the caller declared). Decided conversions:
++
++| Site | Today | Becomes |
++|---|---|---|
++| bootstrap CLI `--fifo`, `--state` | required | default run dir `${XDG_RUNTIME_DIR:-/tmp}/hearthphoenix-<uid>/<basename of argv[0]>-<pid>/` holding `cmd.fifo` and `state.json` (0700), path logged |
++| socket transport with neither `HEARTH_PHOENIX_SOCKET_PATH` nor port | `ValueError` | Unix socket `${XDG_RUNTIME_DIR:-/tmp}/hearthphoenix-<uid>/worker-<pid>.sock`, path logged (the Supervisor always passes explicit config, so this only affects standalone workers) |
++| unknown `HEARTH_PHOENIX_TRANSPORT` value | `ValueError` | WARNING, use the default transport the code uses when the variable is unset |
++| `update()` with `worker_path` None | `ValueError` | derive it from the worker command (the first argument after the interpreter that names an existing file or directory), WARNING; `ValueError` only when nothing can be derived |
++| `CliAdapter` given FRONTEND or BIDIRECTIONAL | `ValueError` | WARNING, use BACKEND |
++| adapter direction string not a direction | `ValueError` | WARNING, use that adapter's default direction |
++| pipe transport under a bootstrap (F9) | `ValueError` | WARNING, switch that worker to the socket transport with a Unix socket in the service run dir |
++| any other "required" or "must be set" setting found by the sweep | raise | same rule; each site listed in the sweep task's report |
++
++Kept as hard errors because proceeding would do damage: duplicate launch over a live bootstrap, owner-lock held by a live foreign owner, generation (CAS) mismatch, FIFO line of 4096 bytes or more (the bootstrap would discard it), contract violations, `update()` when no worker path can be derived.
+ 
+ ## 6. Workstream W: worker side
+ 
+@@ -171,7 +233,7 @@
+ def endpoint_from_env(env: Mapping[str, str] | None = None) -> WorkerEndpoint: ...
+ ```
+ 
+-`endpoint_from_env` reads `HEARTH_PHOENIX_TRANSPORT` (default `rest`) from `env` (default `os.environ`) and returns:
++`endpoint_from_env` reads `HEARTH_PHOENIX_TRANSPORT` (default `rest`) from `env` (default `os.environ`) and returns the endpoints below. (Amended by F17: the three `ValueError` cases in this table, a socket with neither path nor port, a file endpoint without a heartbeat path, and an unknown name, instead warn and use a default Unix socket, a default heartbeat file in the private runtime dir, and `rest`.)
+ 
+ | Transport name | Endpoint | Configuration read |
+ |---|---|---|
+@@ -238,7 +300,7 @@
+ Fixes N-B. `update()` always returns `{"success": bool, "action": str, "state": str, "health": HealthResult}`. Actions: `commit`; `rollback` (rollback healthy); `rollback-failed-recovered` (cold restart succeeded; `health` is the failed rollback result); `rollback-failed` (`health` is the failed rollback result). `state` is the supervisor's actual state after the call.
+ ### 7.3 S3 `update()` requires a worker path.
+ 
+-`update()` raises `ValueError("update() requires worker_path")` when `worker_path` is `None`, before touching the running worker (today it would restart the unchanged command and report a misleading result).
++(Amended by F17: `update()` first derives `worker_path` from the worker command with a WARNING, and raises only when nothing can be derived.) `update()` raises `ValueError("update() requires worker_path")` when `worker_path` is `None`, before touching the running worker (today it would restart the unchanged command and report a misleading result).
+ ### 7.4 S4 `start(wait_healthy: bool = False, timeout: float = 10.0)`
+ 
+ Fixes R5 by option. With `wait_healthy=True`, after spawning, `start()` waits through `lifecycle.await_healthy` with the configured health check (or the transport's); if unhealthy it stops the worker, resets to `cold`, and raises `RuntimeError` with the health message. Default behavior is unchanged.
+@@ -250,7 +312,7 @@
+ Fixes R15. `WorkerLifecycle.kill(proc, graceful_timeout)` returns `True` without signalling when `proc.poll()` is not `None`. The precondition that raised `ContractViolationError` is removed.
+ ### 7.7 S7 State names follow the code
+ 
+-Decides R7 and R8: `cold`, `running`, `updated`, `rolling_back`, `degraded`, `unrecoverable`. Docs change, code does not.
++Decides R7 and R8: `cold`, `running`, `updated`, `rolling_back`, `degraded`, `unrecoverable`. Docs change, code does not. (`unrecoverable` is superseded by F16: the ladder's terminal state is `quarantined`, which reprobes and re-arms, and `unrecoverable` is no longer emitted.)
+ ### 7.8 S8 No orphan worker after stop.
+ 
+ `Supervisor.stop()` must leave no live worker even when called while the monitor thread is mid-restart: after joining the monitor thread, `stop()` re-checks `self._proc` and kills any worker started during the join.
+@@ -271,7 +333,7 @@
+ Fixes R23, N-C. `DaemonWrapper.__init__` gains `manage_daemon: bool = True`. When `manage_daemon` is true and `lifecycle` is `None`, the wrapper creates `WorkerLifecycle()`. When false, no daemon is started or killed (attach to an external daemon) and state is driven by backend health alone (D2). `Supervisor.wrap_daemon(...)` therefore produces a wrapper that starts its daemon.
+ ### 8.2 D2 Backend health drives state
+ 
+-Fixes R24, R25; matches AGENTS key decision 2. The monitor thread runs whenever the wrapper is started (also with `manage_daemon=False`). Every `health_interval` seconds (constructor param, default 5.0) it evaluates backend health: the custom `health_check` if given, else `backend.health_check(timeout=2.0)`. After `unhealthy_threshold` (default 3) consecutive non-HEALTHY results the state becomes `degraded`; the first HEALTHY result returns it to `running`. Daemon death handling (restart, crash loop, `unrecoverable`) is unchanged and takes precedence; `unrecoverable` is never left automatically. `status()` keeps its current keys and adds `consecutive_health_failures`.
++Fixes R24, R25; matches AGENTS key decision 2. The monitor thread runs whenever the wrapper is started (also with `manage_daemon=False`). Every `health_interval` seconds (constructor param, default 5.0) it evaluates backend health: the custom `health_check` if given, else `backend.health_check(timeout=2.0)`. After `unhealthy_threshold` (default 3) consecutive non-HEALTHY results the state becomes `degraded`; the first HEALTHY result returns it to `running`. Daemon death handling (restart, crash loop, `unrecoverable`) is unchanged and takes precedence; `unrecoverable` is never left automatically. (Superseded by F16: daemon death runs the recovery ladder, whose terminal state `quarantined` reprobes and is left automatically by a stable trial.) `status()` keeps its current keys and adds `consecutive_health_failures`.
+ ### 8.3 D3 HTTP adapter server
+ 
+ Fixes R27, R28. `HttpAdapter` frontends use `ThreadingHTTPServer` (`daemon_threads = True`) and a handler subclass created per adapter instance (`type(f"_Handler_{id(self)}", (_RequestHandler,), {"adapter": self})`), so two frontends in one process each answer only their own requests.
+@@ -280,10 +342,10 @@
+ Fixes N-D. `GET /health` on an HTTP frontend reports backend health only when that adapter has a `backend_url`; otherwise it reports the frontend's own liveness: 200 with `{"status": "healthy", "message": "frontend running"}`.
+ ### 8.5 D5 Direction coercion
+ 
+-Fixes R33 in code as well as docs. Every adapter constructor accepts `InterfaceDirection` or its string value (`"frontend"`, `"backend"`, `"bidirectional"`); strings are converted with `InterfaceDirection(value)`; any other value raises `ValueError`.
++Fixes R33 in code as well as docs. Every adapter constructor accepts `InterfaceDirection` or its string value (`"frontend"`, `"backend"`, `"bidirectional"`); strings are converted with `InterfaceDirection(value)`; any other value raises `ValueError` (superseded by F17: it warns and uses that adapter's default direction).
+ ### 8.6 D6 CLI adapter is backend-only
+ 
+-Fixes R30 part. `CliAdapter`'s default direction becomes `BACKEND`; constructing it with `FRONTEND` or `BIDIRECTIONAL` raises `ValueError("CliAdapter supports BACKEND only")`. The `NOT_IMPLEMENTED` frontend path is removed.
++Fixes R30 part. `CliAdapter`'s default direction becomes `BACKEND`; constructing it with `FRONTEND` or `BIDIRECTIONAL` raises `ValueError("CliAdapter supports BACKEND only")` (superseded by F17: it warns and uses `BACKEND`). The `NOT_IMPLEMENTED` frontend path is removed.
+ ### 8.7 D7 Pipe adapter frontend and backend binding
+ 
+ Fixes R30 part, R31 part. `PipeAdapter`'s default direction becomes `BACKEND`. With `FRONTEND` or `BIDIRECTIONAL`, `start()` begins a frontend loop on a daemon thread that reads JSON lines `{"action","payload"}` from `in_stream` and writes `{"action","payload"}` reply lines to `out_stream` (constructor params, defaults `sys.stdin.buffer` and `sys.stdout.buffer`), calling the registered request handler; EOF ends the loop. `DaemonWrapper.start()` calls `backend.set_process(proc)` after spawning when the backend has `set_process`, and does the same after each restart.
+@@ -440,10 +502,14 @@
+ | Bootstrap malformed input | Discard | F6 |
+ | Handle stop exception type | `BootstrapError` | F0 |
+ | Stale docs (recon "Stale" list) | Rewritten | §10.2 |
++| Crash loop: stop and wait for an operator | Replaced by the recovery ladder, owner decision | F16 |
++| Missing or unset settings | Default, warn, proceed; hard error only to prevent damage | F17 |
+ | Cold-read findings 1 to 24 (`_cold_read_findings.md`) | F0, F1, F2, F10 to F15, S1, S9 to S11, §6.1, §6.2, D8, §12.3, §13 | §5.2, §6 to §13 |
+ 
+ ## 17. Open questions
+ 
+ All decisions required to begin implementation have been resolved. Open questions will emerge from the first test run. They always do.
+ 
+-Decisions made by the executor in the owner's absence, flagged for the owner's review in the final report: keeping `UNKNOWN` for undeclared operations (C3); backend health driving wrapper state (D2); the default directions of `PipeAdapter` and `CliAdapter` becoming `BACKEND` (D6, D7); FIFO `stop` keeping the bootstrap alive with a separate `exit` command (F0); the health loop stopping a crash-looping auto service (F14); the update intent marker and restore-on-start (F15); direct workers in their own process group (S9).
++Resolved by the owner on 2026-12-22: crash-loop handling (formerly F14 c/d, degraded plus stop until an operator acts) is replaced by the autonomous recovery ladder (F16), and missing settings never block (F17).
++
++Decisions made by the executor in the owner's absence, flagged for the owner's review in the final report: keeping `UNKNOWN` for undeclared operations (C3); backend health driving wrapper state (D2); the default directions of `PipeAdapter` and `CliAdapter` becoming `BACKEND` (D6, D7); FIFO `stop` keeping the bootstrap alive with a separate `exit` command (F0); the update intent marker and restore-on-start (F15); direct workers in their own process group (S9).
+
+
+--1wzk3
+Content-Type: text/x-diff
+X-Aimpack-Patch-Target: spec_companion_v1.0.0.md
+X-Aimpack-Sequence: 3
+X-Aimpack-Patch-Direction: forward
+X-Aimpack-Patch-Message: F16 recovery ladder, F17 defaults rule, scenarios 12-13, supersession notes
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+--- a/spec_companion_v1.0.0.md
++++ b/spec_companion_v1.0.0.md
+@@ -142,6 +142,18 @@
+   :term   interrupted-updates
+   :gloss  "journals update-intent via intent-marker for restore-on-start"
+   :tags   (safety durable))
++
++(node 5.2.17
++  :cat    mechanism
++  :term   recovery-ladder
++  :gloss  "bounds failure-response via recovery-rungs for no-human-assumed"
++  :tags   (safety durable))
++
++(node 5.2.18
++  :cat    mechanism
++  :term   defaults-never-block
++  :gloss  "provides missing-setting via warn-and-default for no-human-assumed"
++  :tags   (safety))
+ 
+ (node 6
+   :cat    component
+@@ -449,6 +461,8 @@
+ ;; 5.2.14 ← 5.2
+ ;; 5.2.15 ← 5.2, 5.2.2
+ ;; 5.2.16 ← 5.2
++;; 5.2.17 ← 5.2, 5.2.2, 5.2.15, 5.2.16
++;; 5.2.18 ← 5.2
+ 
+ ;; section 6 edges
+ ;; 6 ← 4
+@@ -514,7 +528,7 @@
+ ;; 15.1 ← 15
+ 
+ ;; section 16 edges
+-;; 16 ← 3, 5.2, 6, 6.2, 6.3, 7, 8, 9, 10.1, 11, 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.2.13, 5.2.14, 5.2.15, 5.2.16, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 9.1, 9.2, 9.3, 9.4
++;; 16 ← 3, 5.2, 6, 6.2, 6.3, 7, 8, 9, 10.1, 11, 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.2.13, 5.2.14, 5.2.15, 5.2.16, 5.2.17, 5.2.18, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 9.1, 9.2, 9.3, 9.4
+ 
+ ;; section 17 edges
+ ;; 17 ← 16, 15.1
+
+
+--1wzk3
+Content-Type: text/x-diff
+X-Aimpack-Patch-Target: scenarios_v1.0.0.md
+X-Aimpack-Sequence: 4
+X-Aimpack-Patch-Direction: forward
+X-Aimpack-Patch-Message: F16 recovery ladder, F17 defaults rule, scenarios 12-13, supersession notes
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+--- a/scenarios_v1.0.0.md
++++ b/scenarios_v1.0.0.md
+@@ -44,7 +44,7 @@
+ 1. The bootstrap forks; the child's `execvp` fails and exits 127 at once. The bootstrap reaps it, measuring lifetime with `time.monotonic()` from spawn to reap: well under 10.0 s, so it is an unrequested quick death; `k` counts consecutive quick deaths including this one, so `k = 1` (§5.2 F1).
+ 2. Before scheduling anything it group-kills the dead daemon's process group (fleet §3.1), then writes `"status": "backoff"`, `"respawn_at": now + 1.0` (delay `min(0.5 * 2**1, 30.0)`), and `last_exit` with code 127 (§5.2 F0 schema).
+ 3. The bootstrap's `select` timeout becomes the time until `respawn_at`; it keeps reading the FIFO and handling signals during the wait (never `sleep`).
+-4. At `respawn_at` it spawns again (generation +1); the child fails again; `k = 2`, delay 2.0 s; then 4, 8, 16, 30, 30, ... seconds.
++4. At `respawn_at` it spawns again (generation +1); the child fails again; `k = 2`, delay 2.0 s. After the third consecutive exit 127 the bootstrap stops shortening its patience: the next delay is the reprobe interval (600 s by default), logged once to `bootstrap.log`, so a hopeless command costs one attempt per ten minutes instead of one per 30 s (§5.2 F16). If a health loop watches the service, it classifies the failures as NOT_FOUND and enters the ladder at rollback: with a previous launch record in `meta.history.json` it relaunches that; without one it goes to quarantine and only retries once the executable resolves.
+ 5. `fleet status reports` maps `backoff` to `error` (§5.2 F1, fleet §6).
+ 6. You fix the command and send `spawn` with `"argv": ["/opt/reports/bin/run-reports"]` (§5.2 F2). `spawn` during backoff cancels the wait and spawns immediately; because this `spawn` actually starts a daemon, the new argv replaces `state.json` `argv` and is used for every later respawn. The daemon lives past 10 s; when it next dies unrequested, the death is not quick, so `k = 0` and the delay is 0.5 s.
+ 
+@@ -163,3 +163,29 @@
+ 4. The failure turns a silent leak into a red build, enforcing the mission invariant "no test leaves a stray process".
+ 
+ **Exercises.** §12.2, fleet §5 teardown rule, fleet §3.1 (process groups).
++
++
++## 12. Nobody is coming: a worker crash-loops at 3 a.m. after an update
++
++**Situation.** A supervised worker was updated to v7 at 02:58 and committed (it passed its health check). At 03:01 it starts dying a few seconds after each start because v7 leaks a file handle under real load. Nobody is awake.
++
++**Trace.**
++1. The monitor sees the worker die after 4 s of uptime, 3 minutes after the update; `since_change` is above the 120 s post-change window, so the failure classifies as QUICK_DEATH and enters the ladder at `restart` (§5.2 F16).
++2. Three restarts fail inside `stable_after`; the ladder escalates to `rollback`, emits `escalate`, appends to `events.jsonl`, logs a WARNING and starts the `on_degraded` hook if configured. The safe snapshot is v7 itself (it was promoted), so rollback restores v7 and it dies again.
++3. The ladder escalates to `older`: the newest once-promoted snapshot other than the current safe one is v6; it is restored and spawned. v6 runs healthy for 300 s, so `on_stable` resets the ladder and emits `recovered`. `recovery.json` shows the path taken; v7 is still in the snapshot store for whoever looks in the morning.
++4. Had v6 failed too, `older` would have tried v5 and v4 (`max_older = 3`), then `clean` (if `clean_paths` is set), then `quarantine`: no worker running, state `quarantined`, one trial with the safe snapshot every 600 s, re-armed immediately by the next `update()`.
++
++**Edges.** A supervisor restart mid-ladder resumes on the same rung from `recovery.json`. An operator restart in the middle is a deliberate change: the ladder re-arms instead of counting it.
++**Exercises.** §5.2 F16 (engine, Supervisor host), F15 (snapshots as checkpoints).
++**Why alternatives fail.** The old `unrecoverable` state stopped everything and waited for a person who was asleep; a pure restart loop would have kept dying on v7 forever.
++
++## 13. A setting nobody set
++
++**Situation.** A user starts `python -m hearthphoenix.bootstrap -- ./serve.sh` without `--fifo` or `--state`, and a standalone worker sets `HEARTH_PHOENIX_TRANSPORT=socket` but no path or port.
++
++**Trace.**
++1. The bootstrap logs `WARNING --fifo not set; using /run/user/1000/hearthphoenix-1000/serve.sh-4242/cmd.fifo` (and the same for `--state`), creates the directory 0700 and runs normally (§5.2 F17).
++2. The worker logs that it is listening on `.../worker-4250.sock` and serves health there.
++3. Nothing raised, nothing waited, and both paths are in the logs for anyone who needs to connect.
++
++**Exercises.** §5.2 F17.
+
+
+--1wzk3
+Content-Type: text/x-diff
+X-Aimpack-Patch-Target: scenarios_companion_v1.0.0.md
+X-Aimpack-Sequence: 5
+X-Aimpack-Patch-Direction: forward
+X-Aimpack-Patch-Message: F16 recovery ladder, F17 defaults rule, scenarios 12-13, supersession notes
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+--- a/scenarios_companion_v1.0.0.md
++++ b/scenarios_companion_v1.0.0.md
+@@ -2,7 +2,7 @@
+ 
+ Structural companion to `scenarios_v1.0.0.md`. Non-normative; validates its source. Node IDs match the source's section numbers. Format: `design_suite_companion.md` (taskdagger).
+ 
+-Scenarios introduce no mechanism: every node is a thesis or metric, and every mechanism named in a gloss operand is a spec term (`worker-endpoints`, `supervisor-lifecycle-fixes`, `fleet-amendments`, `wrapper-fixes`, `fleet-scope`, `leak-guard`). Structural edges are the scenarios that reuse an earlier scenario's setup (2 extends 1's supervisor, 7 and 9 extend 2's deployment, 6 extends 3's backoff). Scenario 11 is the apex: the leak guard runs over the test of every other scenario, so it holds reference edges to all of them, and scenario 3 references 1 for the supervisor-free baseline it contrasts with.
++Scenarios introduce no mechanism: every node is a thesis or metric, and every mechanism named in a gloss operand is a spec term (`worker-endpoints`, `supervisor-lifecycle-fixes`, `fleet-amendments`, `wrapper-fixes`, `fleet-scope`, `leak-guard`). Structural edges are the scenarios that reuse an earlier scenario's setup (2 extends 1's supervisor, 7 and 9 extend 2's deployment, 6 extends 3's backoff). Scenario 11 is the apex: the leak guard runs over the test of every other scenario (12 and 13 included), so it holds reference edges to all of them, and scenario 3 references 1 for the supervisor-free baseline it contrasts with.
+ 
+ ## Nodes
+ 
+@@ -73,6 +73,18 @@
+   :gloss  "surfaces stray-processes via leak-guard for every-scenario-test"
+   :tags   (root safety))
+ 
++(node 12
++  :cat    thesis
++  :term   nobody-is-coming
++  :gloss  "bounds crash-loop via fleet-amendments for no-human-assumed"
++  :tags   (derived safety))
++
++(node 13
++  :cat    thesis
++  :term   unset-setting-defaults
++  :gloss  "provides missing-setting via fleet-amendments for no-human-assumed"
++  :tags   (derived))
++
+ ```
+ 
+ ## Dependencies
+@@ -96,7 +108,13 @@
+ ;; 9 ← 2
+ 
+ ;; section 11 edges
+-;; 11 ← ○1, ○2, ○3, ○4, ○5, ○6, ○7, ○8, ○9, ○10
++;; 11 ← ○1, ○2, ○3, ○4, ○5, ○6, ○7, ○8, ○9, ○10, ↗12, ↗13
++
++;; section 12 edges
++;; 12 ← 1, ○3
++
++;; section 13 edges
++;; 13 ← ○3
+ ```
+ 
+ ## Integrity
+
+
+--1wzk3
+Content-Type: text/x-diff
+X-Aimpack-Patch-Target: walkthrough_v1.0.0.md
+X-Aimpack-Sequence: 6
+X-Aimpack-Patch-Direction: forward
+X-Aimpack-Patch-Message: F16 recovery ladder, F17 defaults rule, scenarios 12-13, supersession notes
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+--- a/walkthrough_v1.0.0.md
++++ b/walkthrough_v1.0.0.md
+@@ -94,7 +94,7 @@
+ 
+ **Fleet manager additions.** `launch` gains a working directory (recorded for resurrection), group (a label only), priority (an integer; shutdown goes from low to high, so higher means more foundational and stops last), respawn mode, a declarative health probe, and an environment delta. These go into `meta.json` as the resurrection record. Filter views (`status_running`, `_stopped`, `_error`, `_degraded`) return the same shape as `status_all`, just fewer entries. `shutdown` stops in priority order, one service at a time within a tier, sorted by name, except that a hold-mode service whose owner lock names a live process goes to the very end, so a supervisor always stops before the worker it owns and cannot respawn it mid-shutdown; `stop_all` stays the unordered emergency stop. Both end each bootstrap (`exit`); `stop` for one service does too, unless asked to keep the bootstrap, and `restart` of a service whose bootstrap is dead resurrects it, so stop then restart works. `health_all` gathers each service's `health.json`. Every public method is automatically an MCP tool, and its docstring is the description an agent reads. Status values: running (bootstrap and daemon alive, not degraded), error (bootstrap alive, daemon held-dead or in backoff), degraded (the health loop gave up), stopped (deliberately down, or no bootstrap).
+ 
+-**Health loop.** A watchman process (`hearthphoenix fleet watch`) that claims `watch.lock` so there is only ever one. Every tick (10 s minimum) it re-lists services and re-reads each `meta.json`, so new services and edits take effect without a restart. Check sources in order: a check registered in Python, the `meta.json` probe, or pid-alive by default. Probe types: pid, heartbeat file (fresh within `max_age`), and command (exits 0 within its timeout, run in the service directory). Probes are trusted input because only the owner of the 0700 root can write them. Three consecutive failures trigger a CAS-guarded restart; any healthy result or generation change resets the count; 30 s of grace follows every generation change, including first sight of a service, so slow starters are not killed at birth. Three restarts in 600 s marks the service degraded: auto-restart stops until a manual restart, which changes the generation and re-arms it. Degraded survives a watchman restart because it is on disk. For hold-mode services the loop only reports, because the supervisor is the decider. If an auto-mode service's bootstrap is dead, the loop kills the orphaned group and relaunches from the resurrection record. For an auto-mode service in backoff the loop stands back: it records unhealthy and issues no restart, because the bootstrap is already handling it. It counts both its own restarts and respawns it observes but did not cause toward the crash-loop limit; on reaching the limit it marks the service degraded and sends a guarded `stop`, so the bootstrap stops respawning. A stopped daemon has no surprise respawns, so only an operator's restart re-arms it.
++**Health loop.** A watchman process (`hearthphoenix fleet watch`) that claims `watch.lock` so there is only ever one. Every tick (10 s minimum) it re-lists services and re-reads each `meta.json`, so new services and edits take effect without a restart. Check sources in order: a check registered in Python, the `meta.json` probe, or pid-alive by default. Probe types: pid, heartbeat file (fresh within `max_age`), and command (exits 0 within its timeout, run in the service directory). Probes are trusted input because only the owner of the 0700 root can write them. Three consecutive failures trigger a CAS-guarded restart; any healthy result or generation change resets the count; 30 s of grace follows every generation change, including first sight of a service, so slow starters are not killed at birth. Repeated failures climb the recovery ladder described under F16 below instead of stopping to wait for an operator. Ladder state survives a watchman restart because it is on disk. For hold-mode services the loop only reports, because the supervisor is the decider. If an auto-mode service's bootstrap is dead, the loop kills the orphaned group and relaunches from the resurrection record. For an auto-mode service in backoff the loop stands back: it records unhealthy and issues no restart, because the bootstrap is already handling it. It counts its own failed restarts and respawns it observes but did not cause, and only deaths the bootstrap records as `died`: an operator's stop or restart is recorded as `commanded` and never counts as a crash.
+ 
+ **Unified CLI.** One `hearthphoenix` command (also `python -m hearthphoenix`), a thin dispatcher over existing entry points: `fleet` (launch with group, priority, respawn and health; status, filters, shutdown, watch), `bootstrap` (sugar for fleet launch, or raw mode when `--fifo`/`--state` are given), `mcp MODULE:CLASS` (serve any object as MCP tools), and `herd` (serve the fleet manager as an MCP server on stdio). `--root` falls back to `HEARTH_PHOENIX_FLEET_ROOT`. Exit codes: 0 success, 1 operational failure, 2 usage error. `watch` and `herd` are meant to run as fleet services themselves.
+ 
+@@ -142,7 +142,7 @@
+ 
+ #### 5.2.10 No pipe transport under a bootstrap (F9)
+ 
+-The bootstrap sends daemon output to its log, so there is no pipe to talk over; the lifecycle refuses up front with a clear error.
++The bootstrap sends daemon output to its log, so there is no pipe to talk over; the lifecycle refuses up front with a clear error. (Superseded by F17: it now warns and switches that worker to a Unix socket in the service run dir.)
+ 
+ #### 5.2.11 Superseded is not a crash (F10)
+ 
+@@ -162,17 +162,39 @@
+ 
+ #### 5.2.15 Health loop and backoff (F14)
+ 
+-The loop stands back during backoff and stops a crash-looping service, described under health loop above.
++The loop stands back during backoff, described under health loop above. What it does when failures keep coming is now F16.
+ 
+ #### 5.2.16 Interrupted updates (F15)
+ 
+ An update writes an intent marker before it stops the old worker and removes it once commit or rollback is decided, on every exit path. A supervisor that starts and finds the marker resets the lifecycle (under a bootstrap: stops the daemon, so the next spawn cannot attach to unvalidated code), restores the safe snapshot, removes the marker and warns, then starts normally. Replacing a directory worker becomes atomic: copy into a temporary sibling, rename the old one aside, rename the new one in, delete the old one. Like a pilot's checklist left open on the seat: whoever sits down next sees the job was not finished and starts from the last known good state.
+ 
++#### 5.2.17 The recovery ladder (F16)
++
++The owner's rule: never assume a person is there to step in. A crash-looping service used to be marked degraded and stopped until someone restarted it by hand; if nobody came, it stayed down. Now every failure goes up a ladder that was decided in advance, the way a climber's protection is placed before the hard move, not during the fall.
++
++First the failure is classified from what can be observed: exit code 126 or 127 (the command is not there or not runnable), a failure shortly after a deliberate change (an update, a new launch record), a quick death, a live process failing health checks, or a death after a long run. Then the host picks the next rung, and never repeats a rung once it has used it up:
++
++1. Restart, with backoff, up to three times.
++2. Roll back to the last checkpoint: the safe snapshot for a supervised worker, the previous launch record for a fleet service.
++3. Older checkpoints, newest first, up to three.
++4. Clean restart: clear the configured scratch paths or run the configured clean command, then a fresh start.
++5. Quarantine: stop respawning, but try again on a long interval (10 minutes by default) with the last known good checkpoint, and re-arm on its own when a trial stays healthy or a deliberate change arrives.
++
++A missing command, or a failure that began right after a change, starts at rollback, because restarting the same broken thing is the head-against-the-wall move. Rungs the host cannot do (no checkpoint, nothing to clean) are skipped and recorded. An incarnation that runs healthy for five minutes drops the ladder back to the bottom. Every step writes an event line to `events.jsonl`, logs a warning and, if the service names an `on_degraded` command, runs it with the event as JSON, so a person or an agent who is watching can act. Nothing waits for them.
++
++A bootstrap with nothing above it gets the same idea in small: after ten quick deaths in a row (or three "command not found" exits) its backoff stretches from 30 seconds to the reprobe interval, so it stops burning CPU on a hopeless loop but still notices when the problem is fixed.
++
++To make the counting honest, the bootstrap now records why each daemon died: `died` or `commanded`. Only `died` counts, so an operator's restart is never mistaken for a crash.
++
++#### 5.2.18 Missing settings never block (F17)
++
++A setting that is missing, unset or unusable never stops anything. The code picks the sensible default from context, logs one warning naming the setting and the value it chose, and carries on. Hard errors remain only where carrying on would cause damage: running two copies of one service, acting on the wrong incarnation, taking over a live owner's process, silently dropping a command the caller thinks was sent, or breaking a declared contract. The spec lists the sites converted, for example the bootstrap's FIFO and state paths (now defaulting to a private run directory) and the pipe transport under a bootstrap (now switching to a Unix socket instead of refusing).
++
+ ## 6. Workstream W: worker side
+ 
+ ### 6.1 Endpoints
+ 
+-`endpoint_from_env` is a small factory: read the transport name (default `rest`), return the matching endpoint, or raise an error that lists what is accepted. REST and the HTTP adapter get an HTTP endpoint (the adapter variant takes host and port from the backend URL if set); socket names get a socket endpoint, on a Unix socket when a path is given, else on TCP using the given host (default localhost) and port, and an error when neither is given; file gets a heartbeat writer; pipe names get a stdio endpoint; CLI names get an endpoint that does nothing.
++`endpoint_from_env` is a small factory: read the transport name (default `rest`), return the matching endpoint, or raise an error that lists what is accepted. REST and the HTTP adapter get an HTTP endpoint (the adapter variant takes host and port from the backend URL if set); socket names get a socket endpoint, on a Unix socket when a path is given, else on TCP using the given host (default localhost) and port, and an error when neither is given (amended by F17: a default Unix socket and a warning; an unknown transport name likewise falls back to `rest`, and a missing heartbeat path to a default file); file gets a heartbeat writer; pipe names get a stdio endpoint; CLI names get an endpoint that does nothing.
+ 
+ All request-carrying endpoints answer three kinds of request identically, like branch offices with one rulebook:
+ - **health**: call the health function, reply with action, status (one of the four health values) and message; over HTTP, 200 only when healthy, else 503;
+@@ -210,7 +232,7 @@
+ 
+ ### 7.3 `update` needs a worker path
+ 
+-Without one there is nothing to swap, and today it would quietly restart the same command and report a misleading result; now it raises before touching anything.
++Without one there is nothing to swap, and today it would quietly restart the same command and report a misleading result; now it raises before touching anything. (Amended by F17: it first derives the path from the worker command, with a warning, and raises only when nothing can be derived.)
+ 
+ ### 7.4 `start(wait_healthy=True)`
+ 
+@@ -226,7 +248,7 @@
+ 
+ ### 7.7 State names follow the code
+ 
+-cold, running, updated, rolling_back, degraded, unrecoverable. The docs change.
++cold, running, updated, rolling_back, degraded, unrecoverable. The docs change. (F16 supersedes `unrecoverable`: the terminal state is now `quarantined`, which reprobes and re-arms by itself.)
+ 
+ ### 7.8 No orphan after stop
+ 
+@@ -252,7 +274,7 @@
+ 
+ ### 8.2 Backend health drives state
+ 
+-A monitor checks backend health every 5 s; three failures in a row make it `degraded`, the first success makes it `running`. Daemon death handling still wins, and `unrecoverable` is never left automatically. Status gains the failure count. This was decided by the executor with the owner away and is flagged for review.
++A monitor checks backend health every 5 s; three failures in a row make it `degraded`, the first success makes it `running`. Daemon death handling still wins, and `unrecoverable` is never left automatically. (Superseded by F16: a daemon death climbs the recovery ladder, ending in `quarantined`, which a stable reprobe trial leaves automatically.) Status gains the failure count. This was decided by the executor with the owner away and is flagged for review.
+ 
+ ### 8.3 HTTP adapter server
+ 
+@@ -264,11 +286,11 @@
+ 
+ ### 8.5 Direction coercion
+ 
+-Adapters accept the enum or its string (`"frontend"`, ...); anything else is an error.
++Adapters accept the enum or its string (`"frontend"`, ...); anything else is an error. (Superseded by F17: anything else warns and uses the adapter's default direction.)
+ 
+ ### 8.6 CLI adapter is backend only
+ 
+-The placeholder frontend path is removed; asking for it is an error. Executor decision, flagged.
++The placeholder frontend path is removed; asking for it is an error. Executor decision, flagged. (Superseded by F17: asking for it warns and uses backend.)
+ 
+ ### 8.7 Pipe adapter
+ 
+
+
+--1wzk3
+Content-Type: text/x-diff
+X-Aimpack-Patch-Target: walkthrough_companion_v1.0.0.md
+X-Aimpack-Sequence: 7
+X-Aimpack-Patch-Direction: forward
+X-Aimpack-Patch-Message: F16 recovery ladder, F17 defaults rule, scenarios 12-13, supersession notes
+X-Aimpack-Author: Claude (completion-cycle executor)
+
+--- a/walkthrough_companion_v1.0.0.md
++++ b/walkthrough_companion_v1.0.0.md
+@@ -190,6 +190,22 @@
+   :corresponds-to 5.2.16
+   :validates "validates rule 5.2.16 is explained consistently with spec 5.2.16"
+   :tags   (safety durable))
++
++(node 5.2.17
++  :cat    mechanism
++  :term   plain-recovery-ladder
++  :gloss  "bounds failure-response via recovery-rungs for no-human-assumed"
++  :corresponds-to 5.2.17
++  :validates "validates rule 5.2.17 is explained consistently with spec 5.2.17"
++  :tags   (safety durable))
++
++(node 5.2.18
++  :cat    mechanism
++  :term   plain-defaults-never-block
++  :gloss  "provides missing-setting via warn-and-default for no-human-assumed"
++  :corresponds-to 5.2.18
++  :validates "validates rule 5.2.18 is explained consistently with spec 5.2.18"
++  :tags   (safety))
+ 
+ (node 6
+   :cat    component
+@@ -587,6 +603,8 @@
+ ;; 5.2.14 ← 5.2
+ ;; 5.2.15 ← 5.2, 5.2.2
+ ;; 5.2.16 ← 5.2
++;; 5.2.17 ← 5.2, 5.2.2, 5.2.15, 5.2.16
++;; 5.2.18 ← 5.2
+ 
+ ;; section 6 edges
+ ;; 6 ← 4
+@@ -652,7 +670,7 @@
+ ;; 15.1 ← 15
+ 
+ ;; section 16 edges
+-;; 16 ← 3, 5.2, 6, 6.2, 6.3, 7, 8, 9, 10.1, 11, 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.2.13, 5.2.14, 5.2.15, 5.2.16, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 9.1, 9.2, 9.3, 9.4
++;; 16 ← 3, 5.2, 6, 6.2, 6.3, 7, 8, 9, 10.1, 11, 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.2.13, 5.2.14, 5.2.15, 5.2.16, 5.2.17, 5.2.18, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 9.1, 9.2, 9.3, 9.4
+ 
+ ;; section 17 edges
+ ;; 17 ← 16, 15.1
 
 
 --1wzk3--
