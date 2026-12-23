@@ -77,11 +77,18 @@ def configure_logging(
     root = logging.getLogger("hearthphoenix")
     root.handlers.clear()
     root.addHandler(handler)
-    root.setLevel(level)
+    try:
+        root.setLevel(level.upper() if isinstance(level, str) else level)
+    except (TypeError, ValueError):  # spec 5.2.18: warn and use the default
+        root.setLevel(logging.INFO)
+        root.warning("log level %r is not a logging level; using 'INFO'", level)
 
 
 def auto_configure() -> None:
     """Auto-configure logging from environment variables."""
-    fmt = os.environ.get("HEARTH_PHOENIX_LOG_FORMAT", "text").lower()
-    level = os.environ.get("HEARTH_PHOENIX_LOG_LEVEL", "INFO").upper()
+    fmt = (os.environ.get("HEARTH_PHOENIX_LOG_FORMAT") or "text").lower()
+    level = (os.environ.get("HEARTH_PHOENIX_LOG_LEVEL") or "INFO").upper()
     configure_logging(json_format=(fmt == "json"), level=level)
+    if fmt not in ("text", "json"):  # spec 5.2.18: warn, never raise
+        logging.getLogger("hearthphoenix").warning(
+            "HEARTH_PHOENIX_LOG_FORMAT=%r is not 'text' or 'json'; using 'text'", fmt)

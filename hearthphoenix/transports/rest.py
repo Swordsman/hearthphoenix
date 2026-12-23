@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import urllib.error
 import urllib.request
@@ -44,6 +45,10 @@ class RestTransport(Transport):
                         status=HealthStatus.UNHEALTHY,
                         message=f"HTTP {resp.status}",
                     )
+        except urllib.error.HTTPError as exc:
+            # The worker answered, so the transport stays connected.
+            self._connected = True
+            return self._parse_http_error(exc)
         except urllib.error.URLError as exc:
             self._connected = False
             return HealthResult(
@@ -56,6 +61,39 @@ class RestTransport(Transport):
                 status=HealthStatus.UNHEALTHY,
                 message=f"Unexpected error: {exc}",
             )
+
+    @staticmethod
+    def _parse_http_error(exc: urllib.error.HTTPError) -> HealthResult:
+        """Map an HTTPError JSON body ``{"status", "message"}`` to a HealthResult.
+
+        Unknown status values and unparseable bodies map to UNHEALTHY.
+        """
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw = ""
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            data = None
+        if not isinstance(data, dict):
+            return HealthResult(
+                status=HealthStatus.UNHEALTHY,
+                message=f"HTTP {exc.code}: unparseable body",
+            )
+        value = data.get("status")
+        if value == "ok":
+            status = HealthStatus.HEALTHY
+        else:
+            try:
+                status = HealthStatus(value)
+            except ValueError:
+                status = HealthStatus.UNHEALTHY
+        message = data.get("message")
+        return HealthResult(
+            status=status,
+            message=str(message) if message is not None else f"HTTP {exc.code}",
+        )
 
     def shutdown(self, graceful: bool = True) -> None:
         url = f"http://127.0.0.1:{self.port}/shutdown"

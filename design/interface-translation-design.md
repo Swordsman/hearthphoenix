@@ -539,7 +539,10 @@ With multiple adapters, health is aggregated according to the following policy:
 
 1. **Backend health is canonical.** The backend adapter's `health_check()`
    result determines the DaemonWrapper's overall state (running, degraded,
-   unrecoverable).
+   unrecoverable). [Note, version 0.3.0: `unrecoverable` no longer exists. Daemon
+   death runs the recovery ladder (spec_v1.0.0 5.2.17), whose terminal state is
+   `quarantined`, which reprobes and is left automatically; backend health moves the
+   state between `running` and `degraded`.]
 2. **Frontend adapter health is advisory.** Each frontend's `health_check()`
    is reported in `status()["frontends"]` but does NOT affect the state
    machine. A frontend can be unhealthy (e.g., failed to bind) while the

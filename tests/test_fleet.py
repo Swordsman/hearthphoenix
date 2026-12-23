@@ -12,6 +12,12 @@ from hearthphoenix.fleet import FleetManager
 pytestmark = pytest.mark.skipif(sys.platform != "linux",
                                 reason="subreaper is Linux-only")
 
+
+@pytest.fixture(autouse=True)
+def _reap(reap_test_processes):
+    """Kill every process this test started, orphans included."""
+    yield
+
 DAEMON_CMD = [sys.executable, "-c",
               ("import signal, sys, time\n"
                "signal.signal(signal.SIGTERM, lambda s, f: sys.exit(0))\n"
@@ -25,7 +31,11 @@ def fleet(tmp_path):
     for name in f.services():
         h = f.get(name)
         if h.proc is not None and h.proc.poll() is None:
-            h.proc.kill()
+            h.proc.terminate()  # graceful: bootstrap stops its daemon
+            try:
+                h.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                h.proc.kill()
             h.proc.wait()
 
 

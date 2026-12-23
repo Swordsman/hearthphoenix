@@ -21,6 +21,8 @@ See also:
     readme-docs/API.md — Contract system reference
 """
 
+from __future__ import annotations
+
 import json
 import logging
 from pathlib import Path
@@ -29,7 +31,6 @@ from hearthphoenix.worker import WorkerApp
 from hearthphoenix.contracts import WorkerContract, contract, Operation
 from hearthphoenix import HealthResult, HealthStatus
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("contract_worker")
 
 app = WorkerApp()
@@ -54,11 +55,7 @@ class MyContracts(WorkerContract):
     @contract(Operation.HEALTH_CHECK)
     def health(self) -> HealthResult:
         """Return structured health status."""
-        return HealthResult(
-            status=HealthStatus.HEALTHY,
-            details={"counter": counter, "service": "contract_worker"},
-            latency=0.001,
-        )
+        return HealthResult(HealthStatus.HEALTHY, f"counter={counter}")
 
     @contract(Operation.STATE_TRANSFER)
     def serialize(self, path: Path) -> None:
@@ -75,8 +72,8 @@ class MyContracts(WorkerContract):
         logger.info("Deserialized state from %s (counter=%d)", path, counter)
 
 
-# Attach contracts to the WorkerApp
-app.contracts = MyContracts()
+# The supervisor finds MyContracts by importing this file, so every side
+# effect (app.start()) stays under the __main__ guard below.
 
 
 # ── Standard WorkerApp hooks ───────────────────────────────────────────
@@ -92,14 +89,8 @@ def main():
     """Main business logic."""
     global counter
     logger.info("Contract worker started. Counter initialized to %d.", counter)
-    try:
-        while True:
-            counter += 1
-            logger.info("Working... counter=%d", counter)
-            import time
-            time.sleep(3)
-    except KeyboardInterrupt:
-        pass
+    while not app.stopping.wait(1.0):
+        counter += 1
 
 
 @app.shutdown
@@ -108,4 +99,5 @@ def cleanup():
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     app.start()

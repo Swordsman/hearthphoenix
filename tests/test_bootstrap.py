@@ -16,6 +16,12 @@ from hearthphoenix.bootstrap import set_child_subreaper
 pytestmark = pytest.mark.skipif(sys.platform != "linux",
                                 reason="subreaper is Linux-only")
 
+
+@pytest.fixture(autouse=True)
+def _reap(reap_test_processes):
+    """Kill every process this test started, orphans included."""
+    yield
+
 DAEMON = ("import signal, sys, time\n"
           "signal.signal(signal.SIGTERM, lambda s, f: sys.exit(0))\n"
           "while True: time.sleep(0.1)\n")
@@ -48,7 +54,11 @@ def bootstrap_proc(tmp_path):
     )
     yield proc, fifo, state
     if proc.poll() is None:
-        proc.kill()
+        proc.terminate()  # graceful: bootstrap stops its daemon
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
         proc.wait()
 
 
@@ -69,50 +79,61 @@ def test_set_child_subreaper():
 
 def test_daemon_starts(bootstrap_proc):
     _, _, state = bootstrap_proc
-    st = _read_state(state, lambda s: s["daemon_pid"])
-    assert st["daemon_pid"] > 0
-    os.kill(st["daemon_pid"], 0)  # alive
+    st = _read_state(state, lambda s: s["daemon"])
+    assert st["daemon"]["pid"] > 0
+    os.kill(st["daemon"]["pid"], 0)  # alive
 
 
 def test_restart_command_cycles_daemon(bootstrap_proc):
     _, fifo, state = bootstrap_proc
-    st = _read_state(state, lambda s: s["daemon_pid"])
-    old_pid = st["daemon_pid"]
+    st = _read_state(state, lambda s: s["daemon"])
+    old_pid = st["daemon"]["pid"]
     _send(fifo, {"cmd": "restart"})
-    st = _read_state(state, lambda s: s["daemon_pid"] and s["daemon_pid"] != old_pid)
-    assert st["restarts"] >= 1
-    os.kill(st["daemon_pid"], 0)
+    st = _read_state(state, lambda s: s["daemon"] and s["daemon"]["pid"] != old_pid)
+    assert st["generation"] == 2 and st["restarts"] == 1
+    os.kill(st["daemon"]["pid"], 0)
 
 
 def test_daemon_crash_respawns(bootstrap_proc):
     _, _, state = bootstrap_proc
-    st = _read_state(state, lambda s: s["daemon_pid"])
-    old_pid = st["daemon_pid"]
+    st = _read_state(state, lambda s: s["daemon"])
+    old_pid = st["daemon"]["pid"]
     os.kill(old_pid, signal.SIGKILL)
-    st = _read_state(state, lambda s: s["daemon_pid"] and s["daemon_pid"] != old_pid)
-    assert st["restarts"] >= 1
+    st = _read_state(state, lambda s: s["daemon"] and s["daemon"]["pid"] != old_pid)
+    assert st["generation"] == 2 and st["restarts"] == 1
+    assert st["last_exit"]["signal"] == signal.SIGKILL
+    assert st["last_exit"]["generation"] == 1
 
 
-def test_stop_command_exits_cleanly(bootstrap_proc):
+def test_stop_command_stops_daemon_bootstrap_stays(bootstrap_proc):
     proc, fifo, state = bootstrap_proc
-    st = _read_state(state, lambda s: s["daemon_pid"])
-    daemon_pid = st["daemon_pid"]
+    st = _read_state(state, lambda s: s["daemon"])
+    daemon_pid = st["daemon"]["pid"]
     _send(fifo, {"cmd": "stop"})
-    assert proc.wait(timeout=10) == 0
+    st = _read_state(state, lambda s: s["status"] == "stopped")
+    assert st["held_exit"] is None and proc.poll() is None
     with pytest.raises(ProcessLookupError):
         os.kill(daemon_pid, 0)
+    proc.terminate()
+    assert proc.wait(timeout=10) == 0
 
 
 def test_spawn_command(bootstrap_proc, tmp_path):
+    """F2: spawn is a no-op while running; after stop it starts the daemon."""
     _, fifo, state = bootstrap_proc
-    _read_state(state, lambda s: s["daemon_pid"])
+    _read_state(state, lambda s: s["daemon"])
     marker = tmp_path / "spawned.txt"
-    _send(fifo, {"cmd": "spawn",
-                 "argv": [sys.executable, "-c",
-                          f"open({str(marker)!r}, 'w').write('hi')"]})
+    argv = [sys.executable, "-c",
+            f"open({str(marker)!r}, 'w').write('hi')\n" + DAEMON]
+    _send(fifo, {"cmd": "spawn", "argv": argv})
+    _send(fifo, {"cmd": "stop"})
+    _read_state(state, lambda s: s["status"] == "stopped")
+    assert not marker.exists()
+    _send(fifo, {"cmd": "spawn", "argv": argv})
+    st = _read_state(state, lambda s: s["status"] == "running"
+                     and s["generation"] == 2)
+    assert st["argv"] == argv
     deadline = time.monotonic() + 10
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert marker.read_text() == "hi"
-    # spawned child gets reaped by the bootstrap, not left as a zombie
-    _read_state(state, lambda s: s["spawned"] and s["reaped"])

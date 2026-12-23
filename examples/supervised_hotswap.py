@@ -1,52 +1,44 @@
 #!/usr/bin/env python3
 """Pattern 2: Supervised Worker with Hotswap.
 
-Demonstrates the flagship feature: an immortal supervisor that manages a
-worker subprocess with transactional hotswap and automatic rollback.
-
-This example runs an end-to-end test:
-    1. Start a supervisor with worker_v1
-    2. Verify the worker is healthy
-    3. Hotswap to worker_v2
-    4. Verify the new version is live
-    5. Stop cleanly
+An end-to-end demo of transactional updates:
+    1. Start a supervisor with worker v1 (REST transport)
+    2. Update to a healthy v2: the update is committed
+    3. Update to an unhealthy v3: the update is rolled back to v2
+    4. Stop cleanly (no worker process is left behind)
 
 Run:
     python examples/supervised_hotswap.py
-
-See also:
-    examples/standalone_worker.py — the simplest worker (no supervisor)
-    readme-docs/USAGE.md — Pattern 2 walkthrough
 """
 
+from __future__ import annotations
+
+import os
+import socket
 import sys
-import time
 import tempfile
 import textwrap
 from pathlib import Path
 
-from hearthphoenix import Supervisor, WorkerLifecycle, SnapshotManager
+from hearthphoenix import SnapshotManager, Supervisor, WorkerLifecycle
 from hearthphoenix.transports import RestTransport
 
 
-def create_worker_file(path: Path, version: str, port: int):
-    """Write a minimal WorkerApp worker to a file."""
+def create_worker_file(path: Path, version: str, healthy: bool = True) -> None:
+    """Write a minimal WorkerApp worker; it serves health on HEARTH_PHOENIX_REST_PORT."""
+    status = "ok" if healthy else "unhealthy"
     code = textwrap.dedent(f"""\
-    import os, time, sys
     from hearthphoenix.worker import WorkerApp
 
-    VERSION = "{version}"
     app = WorkerApp()
 
     @app.health_check
     def health():
-        return {{"status": "ok", "version": VERSION}}
+        return {{"status": {status!r}, "message": "version {version}"}}
 
     @app.run
     def main():
-        print(f"Worker {version} running on port {port}", flush=True)
-        while True:
-            time.sleep(1)
+        app.stopping.wait()
 
     if __name__ == "__main__":
         app.start()
@@ -54,27 +46,29 @@ def create_worker_file(path: Path, version: str, port: int):
     path.write_text(code)
 
 
-def main():
-    port = 19876  # use a non-standard port to avoid conflicts
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def main() -> int:
+    port = free_port()
+    # Workers inherit the environment; WorkerApp reads the transport from it.
+    os.environ["HEARTH_PHOENIX_TRANSPORT"] = "rest"
+    os.environ["HEARTH_PHOENIX_REST_PORT"] = str(port)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         worker_path = tmp / "worker.py"
-        snap_dir = tmp / "snapshots"
-
-        # Create worker v1 and v2
-        create_worker_file(worker_path, "v1", port)
-        create_worker_file(tmp / "worker_v2.py", "v2", port)
-
-        # Build the supervisor
-        transport = RestTransport(port=port)
-        snapshot_manager = SnapshotManager(snap_dir)
-        lifecycle = WorkerLifecycle(log_mode="inherit")
+        create_worker_file(worker_path, "v1")
+        create_worker_file(tmp / "worker_v2.py", "v2")
+        create_worker_file(tmp / "worker_v3.py", "v3", healthy=False)
 
         supervisor = Supervisor(
-            transport=transport,
-            snapshot_manager=snapshot_manager,
-            lifecycle=lifecycle,
+            transport=RestTransport(port=port),
+            snapshot_manager=SnapshotManager(tmp / "snapshots"),
+            lifecycle=WorkerLifecycle(log_mode="inherit"),
             worker_cmd=[sys.executable, str(worker_path)],
             worker_path=str(worker_path),
             crash_threshold=3,
@@ -82,34 +76,33 @@ def main():
             cooldown_seconds=2.0,
         )
 
+        ok = True
         print("=== Starting supervisor with worker v1 ===")
         supervisor.start()
-        status = supervisor.status()
-        print(f"Worker PID: {status['worker_pid']}")
-        print(f"State: {status['state']}")
-        print(f"Transport connected: {status['transport_connected']}")
-        print(f"Detected capabilities: {status['detected_capabilities']}")
+        try:
+            status = supervisor.status()
+            print(f"Worker PID: {status['worker_pid']}  state: {status['state']}")
 
-        time.sleep(1)  # let the worker settle
+            print("\n=== Updating to healthy worker v2 ===")
+            result = supervisor.update(str(tmp / "worker_v2.py"))
+            print(f"Update v2: action={result['action']} success={result['success']} "
+                  f"health={result['health'].status.value} ({result['health'].message})")
+            ok &= result["action"] == "commit"
 
-        print("\n=== Hotswapping to worker v2 ===")
-        result = supervisor.update(str(tmp / "worker_v2.py"))
-        print(f"Update result: success={result['success']}, action={result['action']}")
-        print(f"Health: {result['health'].status}")
-        if result["health"].details:
-            print(f"Details: {result['health'].details}")
-
-        time.sleep(1)
-
-        status = supervisor.status()
-        print(f"\nFinal state: {status['state']}")
-        print(f"Snapshots stored: {status['snapshots']}")
-        print(f"Guarantee level: {status['guarantee_level']}")
-
-        print("\n=== Stopping supervisor ===")
-        supervisor.stop()
-        print("Done.")
+            print("\n=== Updating to unhealthy worker v3 ===")
+            result = supervisor.update(str(tmp / "worker_v3.py"))
+            print(f"Update v3: action={result['action']} success={result['success']} "
+                  f"health={result['health'].status.value} ({result['health'].message})")
+            ok &= result["action"] == "rollback"
+            ok &= "v2" in worker_path.read_text()
+            print(f"Running version after rollback: {'v2' if 'v2' in worker_path.read_text() else '?'}")
+            print(f"Final state: {supervisor.status()['state']}")
+        finally:
+            print("\n=== Stopping supervisor ===")
+            supervisor.stop()
+        print("Done." if ok else "Unexpected update outcome.")
+        return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

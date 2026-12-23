@@ -51,7 +51,7 @@ class FileTransport(Transport):
                 data = json.load(fh)
             status = (
                 HealthStatus.HEALTHY
-                if data.get("status") == "ok"
+                if data.get("status") in ("ok", "healthy")
                 else HealthStatus.UNHEALTHY
             )
             return HealthResult(status=status, message=str(data))

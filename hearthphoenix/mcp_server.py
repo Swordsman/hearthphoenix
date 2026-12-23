@@ -24,13 +24,15 @@ import json
 import sys
 from typing import Any, Callable, Dict, Optional, TextIO
 
+from . import __version__
 from .mcp_schema import generate_tools, schema_fingerprint
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "hearthphoenix-worker", "version": "0.2.0"}
+SERVER_INFO = {"name": "hearthphoenix-worker", "version": __version__}
 
 # JSON-RPC error codes
 PARSE_ERROR = -32700
+INVALID_REQUEST = -32600  # the line parsed but is not a request object
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
@@ -73,8 +75,15 @@ class McpWorkerServer:
 
     # -- request handling --------------------------------------------------
 
-    def handle(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """One JSON-RPC request → response dict (None for notifications)."""
+    def handle(self, request: Any) -> Optional[Dict[str, Any]]:
+        """One JSON-RPC request → response dict (None for notifications).
+
+        A request that parsed as JSON but is not an object (``[1]``, ``5``,
+        ``"text"``) is answered with error -32600 and the serve loop goes on.
+        """
+        if not isinstance(request, dict):
+            return _error(None, INVALID_REQUEST, "invalid request: expected a JSON "
+                          f"object, got {type(request).__name__}")
         method = request.get("method", "")
         req_id = request.get("id")
         is_notification = "id" not in request

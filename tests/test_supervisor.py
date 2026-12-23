@@ -146,7 +146,8 @@ def test_supervisor_healthcheck_instance(tmp_worker_dir: Path):
     sup.stop()
 
 
-# Gap 1.5: Crash loop escalation to UNRECOVERABLE
+# Gap 1.5 / F16: crash loop escalates up the recovery ladder to quarantine
+# (the old terminal UNRECOVERABLE state is never set).
 
 
 def test_supervisor_crash_loop_escalation(tmp_worker_dir: Path):
@@ -163,18 +164,18 @@ def test_supervisor_crash_loop_escalation(tmp_worker_dir: Path):
         lifecycle=lifecycle,
         worker_cmd=[sys.executable, str(source)],
         worker_path=source,
-        crash_threshold=1,
-        crash_window=30.0,
         cooldown_seconds=0.1,
+        recovery={"restart_tries": 1, "stable_after": 2.0, "reprobe_interval": 60.0},
     )
-    # Override CrashLoopDetector to have very low max_restarts for fast test
-    sup._crash_detector.max_restarts = 3
-    sup._crash_detector.restart_window_seconds = 30.0
-
     sup.start()
-    time.sleep(4.0)  # Allow enough crash/restart cycles to exceed max_restarts
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline and sup.state != "quarantined":
+        assert sup.state != "unrecoverable"
+        time.sleep(0.05)
     status = sup.status()
-    assert status["state"] == "unrecoverable"
+    assert status["state"] == "quarantined"
+    assert status["worker_status"] == "not_running"
+    assert status["recovery"]["rung"] == "quarantine"
     sup.stop()
 
 
@@ -213,6 +214,8 @@ def test_supervisor_rollback_failure_degraded(tmp_worker_dir: Path):
     result = sup.update(bad_source)
     assert result["success"] is False
     assert result["action"] in ("rollback-failed", "rollback-failed-recovered")
+    assert isinstance(result["health"], HealthResult)
+    assert result["state"] == sup.state
     assert "health" in result, "Expected 'health' key in update result"
     # After rollback failure, supervisor attempts cold restart from the same source.
     # The source is valid (just unhealthy per health_check), so cold restart should succeed.

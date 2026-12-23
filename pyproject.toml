@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hearthphoenix"
-version = "0.2.0"
+version = "0.3.0"
 description = "Supervisor/worker harness with pluggable transports and hotswap capability"
 readme = "README.md"
 license = {text = "MIT"}
@@ -26,14 +26,25 @@ classifiers = [
     "Topic :: System :: Systems Administration",
 ]
 
+[project.scripts]
+hearthphoenix = "hearthphoenix.cli:main"
+
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "pytest-asyncio>=0.21"]
+dev = ["pytest>=7.0", "pytest-asyncio>=0.21", "pytest-timeout>=2.1", "build>=1.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["hearthphoenix"]
 
+[tool.hatch.build.targets.sdist]
+include = ["hearthphoenix", "tests", "examples", "readme-docs", "README.md", "AGENTS.md", "pyproject.toml"]
+# hatchling matches "readme-docs" as a prefix, which would pull in readme-docs-backup/.
+exclude = ["readme-docs-backup"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+timeout = 300
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "hard_kill: test deliberately SIGKILLs a bootstrap, so orphaned children are expected and reaped",
 ]

@@ -72,7 +72,7 @@ def test_socket_frontend_message_roundtrip(echo_daemon_socket):
         socket_path=os.path.join(tempfile.gettempdir(), f"hp_fe_{uuid.uuid4().hex[:8]}.sock"),
         direction=InterfaceDirection.FRONTEND,
     )
-    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[frontend])
+    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[frontend], manage_daemon=False)
     try:
         backend.start()
         wrapper.start()
@@ -94,7 +94,7 @@ def test_http_frontend_message_roundtrip(echo_daemon_socket):
         port=0,
         direction=InterfaceDirection.FRONTEND,
     )
-    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[frontend])
+    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[frontend], manage_daemon=False)
     try:
         backend.start()
         wrapper.start()
@@ -121,7 +121,7 @@ def test_health_check_all_frontends(echo_daemon_socket):
         port=0,
         direction=InterfaceDirection.FRONTEND,
     )
-    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[socket_fe, http_fe])
+    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[socket_fe, http_fe], manage_daemon=False)
     try:
         backend.start()
         wrapper.start()
@@ -148,7 +148,7 @@ def test_toggle_frontend(echo_daemon_socket):
         port=0,
         direction=InterfaceDirection.FRONTEND,
     )
-    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[socket_fe, http_fe])
+    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[socket_fe, http_fe], manage_daemon=False)
     try:
         backend.start()
         wrapper.start()
@@ -174,7 +174,7 @@ def test_passthrough_socket_to_socket(echo_daemon_socket):
         socket_path=os.path.join(tempfile.gettempdir(), f"hp_fe_{uuid.uuid4().hex[:8]}.sock"),
         direction=InterfaceDirection.FRONTEND,
     )
-    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[frontend])
+    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[frontend], manage_daemon=False)
     try:
         backend.start()
         wrapper.start()
@@ -194,7 +194,7 @@ def test_file_monitor_reports_health(echo_daemon_socket, tmp_path):
         direction=InterfaceDirection.BACKEND,
     )
     monitor = FileHealthMonitor(str(heartbeat_path), stale_timeout=30.0)
-    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[], file_monitor=monitor)
+    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[], file_monitor=monitor, manage_daemon=False)
     try:
         backend.start()
         wrapper.start()
@@ -220,7 +220,7 @@ def test_stop_cleans_up(echo_daemon_socket):
         port=0,
         direction=InterfaceDirection.FRONTEND,
     )
-    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[socket_fe, http_fe])
+    wrapper = DaemonWrapper(daemon_cmd=[], backend=backend, frontends=[socket_fe, http_fe], manage_daemon=False)
     backend.start()
     wrapper.start()
     wrapper.stop()

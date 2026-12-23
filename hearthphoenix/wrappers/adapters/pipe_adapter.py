@@ -5,19 +5,23 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+import sys
 import threading
 import time
-from typing import Any
+from typing import IO, Any
 
 from ...health import HealthResult, HealthStatus
 from ..protocol import InterfaceDirection, Message
-from .base import InterfaceAdapter
+from .base import InterfaceAdapter, coerce_direction
 
 logger = logging.getLogger(__name__)
 
 
 class PipeAdapter(InterfaceAdapter):
-    """Pipe-based frontend (stdin→read, stdout→write) and backend (connect to daemon stdin/stdout).
+    """Pipe-based frontend (in_stream read, out_stream write) and backend (daemon stdin/stdout).
+
+    Defaults to BACKEND. FRONTEND/BIDIRECTIONAL ``start()`` runs a daemon
+    thread answering JSON-line requests via the registered request handler.
 
     Wire format: JSON lines (newline-delimited JSON objects).
     """
@@ -26,10 +30,16 @@ class PipeAdapter(InterfaceAdapter):
         self,
         name: str,
         *,
-        direction: InterfaceDirection = InterfaceDirection.BIDIRECTIONAL,
+        direction: InterfaceDirection | str = InterfaceDirection.BACKEND,
+        in_stream: IO[bytes] | None = None,
+        out_stream: IO[bytes] | None = None,
     ) -> None:
         super().__init__(name)
-        self._direction = direction
+        self._direction = coerce_direction(
+            direction, InterfaceDirection.BACKEND, f"PipeAdapter {name!r}")
+        self._in_stream = in_stream if in_stream is not None else sys.stdin.buffer
+        self._out_stream = out_stream if out_stream is not None else sys.stdout.buffer
+        self._frontend_thread: threading.Thread | None = None
         self._proc: subprocess.Popen | None = None
         self._connected = False
         self._reader_thread: threading.Thread | None = None
@@ -51,6 +61,10 @@ class PipeAdapter(InterfaceAdapter):
     def start(self) -> None:
         if self._direction in (InterfaceDirection.FRONTEND, InterfaceDirection.BIDIRECTIONAL):
             self._connected = True
+            self._frontend_thread = threading.Thread(
+                target=self._frontend_loop, name=f"pipe-frontend-{self.name}", daemon=True
+            )
+            self._frontend_thread.start()
         if self._direction in (InterfaceDirection.BACKEND, InterfaceDirection.BIDIRECTIONAL):
             pass  # Needs set_process() to bind to a daemon
 
@@ -60,6 +74,9 @@ class PipeAdapter(InterfaceAdapter):
         if self._reader_thread is not None:
             self._reader_thread.join(timeout=1.0)
             self._reader_thread = None
+        if self._frontend_thread is not None:
+            self._frontend_thread.join(timeout=1.0)
+            self._frontend_thread = None
         if self._proc is not None:
             try:
                 if self._proc.stdin:
@@ -115,6 +132,41 @@ class PipeAdapter(InterfaceAdapter):
     def set_request_handler(self, handler: Any) -> None:
         """Set the handler for incoming requests (frontend mode)."""
         self._request_handler = handler
+
+    def _frontend_loop(self) -> None:
+        """Answer JSON-line requests from in_stream on out_stream until EOF."""
+        try:
+            while not self._stop_reader.is_set():
+                line = self._in_stream.readline()
+                if not line:
+                    break
+                if not line.strip():
+                    continue
+                reply = self._handle_frontend_line(line)
+                data = json.dumps({"action": reply.action, "payload": reply.payload}) + "\n"
+                self._out_stream.write(data.encode("utf-8"))
+                self._out_stream.flush()
+        except Exception:
+            logger.exception("PipeAdapter %s frontend loop failed", self.name)
+
+    def _handle_frontend_line(self, line: bytes) -> Message:
+        try:
+            data = json.loads(line.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("request is not a JSON object")
+        except (ValueError, UnicodeDecodeError) as exc:
+            return Message(action="error", payload={"reason": f"invalid_json: {exc}"})
+        request = Message(
+            action=str(data.get("action", "")),
+            payload=data.get("payload", {}) or {},
+            metadata={"source": self.name},
+        )
+        if self._request_handler is None:
+            return Message(action="error", payload={"reason": "no_request_handler"})
+        try:
+            return self._request_handler(request)
+        except Exception as exc:
+            return Message(action="error", payload={"reason": f"handler_error: {exc}"})
 
     def _start_reader(self) -> None:
         self._stop_reader.clear()

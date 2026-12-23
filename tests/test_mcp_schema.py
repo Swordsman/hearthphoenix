@@ -53,7 +53,8 @@ def test_defaults_not_required():
     tools = {t["name"]: t for t in generate_tools(EchoWorker())}
     add = tools["add"]
     assert add["inputSchema"]["required"] == ["a"]
-    assert add["inputSchema"]["properties"]["b"] == {"type": "integer"}
+    assert add["inputSchema"]["properties"]["b"] == {"type": "integer",
+                                                    "default": 0}  # F8
     assert add["description"] == "Add two integers."
 
 
@@ -61,7 +62,8 @@ def test_container_and_optional_types():
     tools = {t["name"]: t for t in generate_tools(EchoWorker())}
     assert tools["tags"]["inputSchema"]["properties"]["values"] == {
         "type": "array", "items": {"type": "string"}}
-    assert tools["maybe"]["inputSchema"]["properties"]["hint"] == {"type": "string"}
+    assert tools["maybe"]["inputSchema"]["properties"]["hint"] == {
+        "type": "string", "default": None}  # F8
 
 
 def test_include_filter():
@@ -89,5 +91,6 @@ def test_plain_function():
         return {}
 
     tool = tool_from_callable("run", run)
-    assert tool["inputSchema"]["properties"]["timeout"] == {"type": "number"}
+    assert tool["inputSchema"]["properties"]["timeout"] == {"type": "number",
+                                                           "default": 5.0}  # F8
     assert tool["inputSchema"]["required"] == ["cmd"]

@@ -2,11 +2,39 @@
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from typing import Any
 
 from ..protocol import InterfaceDirection, Message
 from ...health import HealthResult
+
+logger = logging.getLogger(__name__)
+
+
+def coerce_direction(value: InterfaceDirection | str,
+                     default: InterfaceDirection | None = None,
+                     owner: str = "adapter") -> InterfaceDirection:
+    """Convert *value* to an InterfaceDirection.
+
+    Accepts an InterfaceDirection or its string value ("frontend", "backend",
+    "bidirectional"). Anything else, when *default* is given, logs one
+    WARNING naming *owner*, the value and *default*, and returns *default*
+    (spec 5.2.18, F17); without a default it raises ValueError naming the
+    value.
+    """
+    if isinstance(value, InterfaceDirection):
+        return value
+    if isinstance(value, str):
+        try:
+            return InterfaceDirection(value)
+        except ValueError:
+            pass
+    if default is not None:
+        logger.warning("%s: direction %r is not a direction; using %r",
+                       owner, value, default.value)
+        return default
+    raise ValueError(f"Invalid interface direction: {value!r}")
 
 
 class InterfaceAdapter(ABC):

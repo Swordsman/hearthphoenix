@@ -30,7 +30,7 @@ optional import for s-expr features only).
 
 Supervisor and Bootstrap are two independent restart engines that both own a child and respawn it
 on death. Supervisor's value is **policy**: crash-loop detection, rollback-to-`.safe`, transactional
-hotswap (`update()`), escalation to `unrecoverable`, contract verification. Bootstrap's value is
+hotswap (`update()`), escalation to `unrecoverable` (since replaced by the recovery ladder ending in `quarantined`, spec_v1.0.0 5.2.17), contract verification. Bootstrap's value is
 **mechanism**: `PR_SET_CHILD_SUBREAPER` tree survival, spawn/kill/reap, stable on-disk identity,
 FIFO command channel. Composing them naively creates dual restart-authority over one process
 (both respawn it on death). Refactoring Supervisor to speak BootstrapHandle natively rebuilds its

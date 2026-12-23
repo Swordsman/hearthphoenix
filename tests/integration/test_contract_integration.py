@@ -285,7 +285,8 @@ def test_undeclared_operation_is_unknown(tmp_path: Path) -> None:
         # Declared + verified → GUARANTEED
         assert guarantees["stop"] == "GUARANTEED"
 
-        # Undeclared operations → UNKNOWN (implementation behavior)
+        # Undeclared operations → UNKNOWN by design (spec C3): UNKNOWN means
+        # "not checked", the truth for an op neither declared nor tested
         assert guarantees["state_transfer"] == "UNKNOWN"
         assert guarantees["health_check"] == "UNKNOWN"
         assert guarantees["hotswap"] == "UNKNOWN"
@@ -410,11 +411,19 @@ def test_runtime_downgrade(tmp_path: Path) -> None:
 
     sup = _make_supervisor(worker_path, heartbeat, snap_dir)
     sup.start()
-    time.sleep(0.5)
 
     try:
-        st = sup.status()
-        guarantees = st["per_operation_guarantees"]
+        # Poll until the downgrade lands instead of a fixed sleep.
+        deadline = time.monotonic() + 15.0
+        while True:
+            st = sup.status()
+            guarantees = st["per_operation_guarantees"]
+            if (
+                guarantees.get("health_check") == "NOT_SUPPORTED"
+                and guarantees.get("stop") == "GUARANTEED"
+            ) or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
 
         # stop is verified → GUARANTEED
         assert guarantees["stop"] == "GUARANTEED"

@@ -155,6 +155,9 @@ Uncommitted changes in the working tree (see `git diff`):
 
 ## 10. Known issues (captured, not yet fixed)
 
+> Status note (2026-12-22, version 0.3.0): the `readme-docs/` divergences listed below are fixed;
+> `readme-docs/API.md` was rewritten against the code and `tests/test_docs_examples.py` checks it.
+
 - **`tests/integration/test_stress.py::test_stress_rapid_updates` hangs.** It
   enters an unbounded worker-restart loop (continuously respawns `worker.py` +
   contract-probe subprocesses) and never terminates; running two suites at once

@@ -1,0 +1,12 @@
+# Companion findings: completion suite v1.0.0
+
+Produced while writing the four structural companions and running `design_suite_check.py`. The mission and spec were not edited; each item says what, where, and a suggested fix.
+
+1. **Mission headings carry no section numbers.** Where: `mission_v1.0.0.md`, all seven `##` headings. The validator matches node IDs to numbered headings only, so no mission node can correspond to a section. The mission companion holds its seven nodes and edges commented out (verified clean in a scratch copy with numbered headings). Fix: number the headings `## 1.` to `## 7.` in their current order, then uncomment the companion's nodes and edges.
+2. **The spec's lettered rules have no addresses.** Where: spec §5.2 (F0 to F15), §7 (S1 to S11), §8 (D1 to D8), §9 (C1 to C4). They are bullets, not headings, so each section is one node and a dependency on one amendment (for example the scenarios' use of F12 alone) cannot be stated finer than "§5.2". Fix: give each lettered rule a numbered subheading (`#### 5.2.12 F12 ...`) so the companions can model them individually.
+3. **Spec §7 lists S8 after S9 to S11.** Where: spec §7 bullet order. Cosmetic, but the walkthrough mirrors order. Fix: move S8 before S9.
+4. **Validator `--version` takes the bare number.** Where: `design_suite_check.py` `_VERSIONED_RE` captures the version without the `v`, so `--version v1.0.0` finds no documents; `--version 1.0.0` works. Not a suite defect. Fix (in the taskdagger plugin): strip a leading `v` from `--version`.
+5. **Stale-term `spawned` hits in the spec.** Where: spec lines 109 and 111 name the removed `spawned` state key on purpose (legitimate); lines 211 (S8) and 215 (D1) use the ordinary verb. Fix: none needed, or reword the verbs to "started" if the spec should pass `--stale spawned` cleanly.
+
+Update (second pass): items 1 to 3 are resolved in the source (mission headings numbered; F0 to F15, S1 to S11, D1 to D8, C1 to C4 now numbered subheadings; S8 at 7.8). The mission companion is uncommented and checked; the spec and walkthrough companions model each rule as its own node, and the walkthrough's §5.2, §7, §8, §9 bullets became matching numbered subheadings.
+6. **Spec 5.2.8 heading is bare `F7`.** Where: spec `#### 5.2.8 F7`; its body begins mid-sentence ("is folded into F0"), as do 5.2.1, 5.2.2 and 5.2.7 ("(resolves ...)", ". A FIFO line"), leftovers of the bullet-to-heading conversion. Fix: give 5.2.8 a title (for example "F7 Timeout errors") and start each body with a full sentence.

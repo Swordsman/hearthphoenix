@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import logging
 import re
 import shutil
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -14,6 +16,54 @@ from pathlib import Path
 from .contracts import Contract, ContractViolationError, precondition, postcondition
 
 logger = logging.getLogger(__name__)
+
+
+def replace_path(source: str | Path, target: str | Path) -> None:
+    """Copy ``source`` over ``target`` so ``target`` is never missing.
+
+    Files are copied to a sibling temp file and moved with ``os.replace``.
+    Directories are copied into a sibling temp directory; the current target
+    is renamed to ``<name>.hp-prev``, the temp directory is renamed to the
+    target, then ``<name>.hp-prev`` is deleted. At every point either the
+    target or ``<name>.hp-prev`` exists.
+    """
+    source = Path(source)
+    target = Path(target)
+    parent = target.parent
+    if source.is_dir():
+        tmp = Path(tempfile.mkdtemp(prefix=f".{target.name}.", suffix=".hp-tmp", dir=parent))
+        tmp.rmdir()
+        prev = parent / f"{target.name}.hp-prev"
+        try:
+            shutil.copytree(source, tmp)
+            if prev.exists() or prev.is_symlink():
+                if prev.is_dir() and not prev.is_symlink():
+                    shutil.rmtree(prev)
+                else:
+                    prev.unlink()
+            had_target = target.exists() or target.is_symlink()
+            if had_target:
+                os.rename(target, prev)
+            os.rename(tmp, target)
+        finally:
+            if tmp.exists():
+                shutil.rmtree(tmp, ignore_errors=True)
+        if prev.exists() or prev.is_symlink():
+            if prev.is_dir() and not prev.is_symlink():
+                shutil.rmtree(prev, ignore_errors=True)
+            else:
+                prev.unlink()
+        return
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".hp-tmp", dir=parent)
+    os.close(fd)
+    try:
+        shutil.copy2(source, tmp_name)
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        os.replace(tmp_name, target)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
 
 
 @dataclass(frozen=True)
@@ -39,6 +89,10 @@ class SnapshotManager(Contract):
 
     SAFE_NAME = "safe"
     META_NAME = "snapshots.json"
+    # Files the Supervisor keeps in the snapshot dir; never snapshots.
+    RESERVED_NAMES = frozenset({
+        "update.intent", "recovery.json", "events.jsonl", "hook.log",
+    })
 
     def __init__(self, snapshot_dir: str | Path, max_snapshots: int = 10) -> None:
         self.snapshot_dir = Path(snapshot_dir).expanduser().resolve()
@@ -114,9 +168,56 @@ class SnapshotManager(Contract):
                 else:
                     shutil.copy2(snapshot.snapshot_path, safe)
 
-            self._meta[snapshot.name]["safe"] = True
+            entry = self._meta.setdefault(snapshot.name, {})
+            entry["safe"] = True
+            history = entry.get("promoted_at")
+            if not isinstance(history, list):
+                history = []
+            entry["promoted_at"] = history + [time.time()]
             self._write_meta()
         logger.info("Promoted %s to safe slot", snapshot.name)
+
+    def promoted_history(self) -> list[Snapshot]:
+        """Snapshots that were once promoted, newest promotion first, excluding the current safe one.
+
+        Spec 5.2.17: the Supervisor's ``older`` rung walks this list. A
+        snapshot qualifies when its metadata has a non-empty ``promoted_at``
+        list and it still exists on disk. The current safe snapshot (the
+        ``safe`` symlink target, or, without symlinks, the entry promoted
+        most recently) is never included.
+        """
+        with self._lock:
+            current = self._current_safe_name()
+            found: list[tuple[float, Snapshot]] = []
+            for snap in self.list_snapshots():
+                stamps = [t for t in (snap.metadata.get("promoted_at") or [])
+                          if isinstance(t, (int, float)) and not isinstance(t, bool)]
+                if not stamps or snap.name == current:
+                    continue
+                found.append((max(stamps), snap))
+            found.sort(key=lambda pair: pair[0], reverse=True)
+            return [snap for _, snap in found]
+
+    def _current_safe_name(self) -> str | None:
+        """Name of the snapshot the safe slot points at, or None if unknown."""
+        safe = self.snapshot_dir / self.SAFE_NAME
+        if safe.is_symlink():
+            target = safe.resolve()
+            if target.parent == self.snapshot_dir:
+                return target.name
+        best: tuple[float, str] | None = None
+        for name, meta in self._meta.items():
+            stamps = [t for t in (meta.get("promoted_at") or [])
+                      if isinstance(t, (int, float)) and not isinstance(t, bool)]
+            if stamps and (best is None or max(stamps) > best[0]):
+                best = (max(stamps), name)
+        return best[1] if best else None
+
+    def _is_reserved(self, name: str) -> bool:
+        """True for names in the snapshot dir that are not snapshots."""
+        return (name in (self.META_NAME, self.SAFE_NAME)
+                or name in self.RESERVED_NAMES
+                or name.endswith(".tmp"))
 
     @precondition(lambda self, target_path: self.get_safe_path() is not None)
     def restore(self, target_path: str | Path) -> Path:
@@ -126,16 +227,7 @@ class SnapshotManager(Contract):
                 raise ContractViolationError("No safe snapshot available to restore")
 
             dest = Path(target_path).expanduser().resolve()
-            if dest.exists():
-                if dest.is_dir():
-                    shutil.rmtree(dest)
-                else:
-                    dest.unlink()
-
-            if safe.is_dir():
-                shutil.copytree(safe, dest)
-            else:
-                shutil.copy2(safe, dest)
+            replace_path(safe.resolve(), dest)
 
         logger.info("Restored %s -> %s", safe, dest)
         return dest
@@ -172,7 +264,7 @@ class SnapshotManager(Contract):
         with self._lock:
             infos: list[Snapshot] = []
             for entry in self.snapshot_dir.iterdir():
-                if entry.name in (self.META_NAME, self.SAFE_NAME):
+                if self._is_reserved(entry.name):
                     continue
                 meta = self._meta.get(entry.name, {})
                 infos.append(
@@ -210,7 +302,7 @@ class SnapshotManager(Contract):
         rebuilt: dict[str, dict] = {}
         ts_pattern = re.compile(r"\.(\d{8}-\d{6})(?:-\d+)?$")
         for entry in self.snapshot_dir.iterdir():
-            if entry.name in (self.META_NAME, self.SAFE_NAME):
+            if self._is_reserved(entry.name):
                 continue
             m = ts_pattern.search(entry.name)
             timestamp = m.group(1) if m else ""
