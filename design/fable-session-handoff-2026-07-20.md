@@ -1,5 +1,9 @@
 # Fable Session Handoff — 2026-07-20
 
+> Historical handoff, not maintained. Items marked done here predate the 2026-12-22 completion
+> cycle; for the current state see AGENTS.md (Status) and readme-docs/. For example,
+> `hearthphoenix/bootstrap.py` is no longer 195 lines and its FIFO protocol has changed.
+
 **Branch:** `claude/repo-assessment-fable-zdyqxt` (pushed). Unit suite green:
 212 passed (integration/slow not run this session — run
 `python -m pytest tests/` fully before merging).

@@ -18,7 +18,7 @@ file, then the Open Decisions section, then ask Joe which direction.
 ## What is ready to build
 
 `design/fleet-integration-cycle-dag.json` — cbtdag v2.0, `validated` mode, reconciled
-to design spec commit `b39a342` (16 wash passes). Verified this session:
+to design spec commit `b39a342` (16 wash passes; stale: the DAG and its work orders say `272ff8d`, and `b39a342` is not in this clone). Verified this session:
 
 - 26 tasks / 10 chunks / 5 queues / 43 contracts
 - 25 boundary contracts, **all frozen**, **all with ≥2 fixtures** (25 happy-path +

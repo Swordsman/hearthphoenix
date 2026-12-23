@@ -142,7 +142,7 @@ Defaults that can be JSON-encoded appear in the tool schema; unannotated paramet
 
 #### 5.2.10 No pipe transport under a bootstrap (F9)
 
-The bootstrap sends daemon output to its log, so there is no pipe to talk over; the lifecycle refuses up front with a clear error.
+The bootstrap sends daemon output to its log, so there is no pipe to talk over; the lifecycle refuses up front with a clear error. (Superseded by F17: it now warns and switches that worker to a Unix socket in the service run dir.)
 
 #### 5.2.11 Superseded is not a crash (F10)
 
@@ -194,7 +194,7 @@ A setting that is missing, unset or unusable never stops anything. The code pick
 
 ### 6.1 Endpoints
 
-`endpoint_from_env` is a small factory: read the transport name (default `rest`), return the matching endpoint, or raise an error that lists what is accepted. REST and the HTTP adapter get an HTTP endpoint (the adapter variant takes host and port from the backend URL if set); socket names get a socket endpoint, on a Unix socket when a path is given, else on TCP using the given host (default localhost) and port, and an error when neither is given; file gets a heartbeat writer; pipe names get a stdio endpoint; CLI names get an endpoint that does nothing.
+`endpoint_from_env` is a small factory: read the transport name (default `rest`), return the matching endpoint, or raise an error that lists what is accepted. REST and the HTTP adapter get an HTTP endpoint (the adapter variant takes host and port from the backend URL if set); socket names get a socket endpoint, on a Unix socket when a path is given, else on TCP using the given host (default localhost) and port, and an error when neither is given (amended by F17: a default Unix socket and a warning; an unknown transport name likewise falls back to `rest`, and a missing heartbeat path to a default file); file gets a heartbeat writer; pipe names get a stdio endpoint; CLI names get an endpoint that does nothing.
 
 All request-carrying endpoints answer three kinds of request identically, like branch offices with one rulebook:
 - **health**: call the health function, reply with action, status (one of the four health values) and message; over HTTP, 200 only when healthy, else 503;
@@ -232,7 +232,7 @@ Four outcomes: commit, rollback, rollback failed but cold restart worked, rollba
 
 ### 7.3 `update` needs a worker path
 
-Without one there is nothing to swap, and today it would quietly restart the same command and report a misleading result; now it raises before touching anything.
+Without one there is nothing to swap, and today it would quietly restart the same command and report a misleading result; now it raises before touching anything. (Amended by F17: it first derives the path from the worker command, with a warning, and raises only when nothing can be derived.)
 
 ### 7.4 `start(wait_healthy=True)`
 
@@ -248,7 +248,7 @@ Killing an already-dead worker returns True instead of tripping a contract check
 
 ### 7.7 State names follow the code
 
-cold, running, updated, rolling_back, degraded, unrecoverable. The docs change.
+cold, running, updated, rolling_back, degraded, unrecoverable. The docs change. (F16 supersedes `unrecoverable`: the terminal state is now `quarantined`, which reprobes and re-arms by itself.)
 
 ### 7.8 No orphan after stop
 
@@ -274,7 +274,7 @@ A wrapper now starts the daemon it wraps unless told it is attaching to an exter
 
 ### 8.2 Backend health drives state
 
-A monitor checks backend health every 5 s; three failures in a row make it `degraded`, the first success makes it `running`. Daemon death handling still wins, and `unrecoverable` is never left automatically. Status gains the failure count. This was decided by the executor with the owner away and is flagged for review.
+A monitor checks backend health every 5 s; three failures in a row make it `degraded`, the first success makes it `running`. Daemon death handling still wins, and `unrecoverable` is never left automatically. (Superseded by F16: a daemon death climbs the recovery ladder, ending in `quarantined`, which a stable reprobe trial leaves automatically.) Status gains the failure count. This was decided by the executor with the owner away and is flagged for review.
 
 ### 8.3 HTTP adapter server
 
@@ -286,11 +286,11 @@ A frontend without a backend URL reports its own liveness, not someone else's.
 
 ### 8.5 Direction coercion
 
-Adapters accept the enum or its string (`"frontend"`, ...); anything else is an error.
+Adapters accept the enum or its string (`"frontend"`, ...); anything else is an error. (Superseded by F17: anything else warns and uses the adapter's default direction.)
 
 ### 8.6 CLI adapter is backend only
 
-The placeholder frontend path is removed; asking for it is an error. Executor decision, flagged.
+The placeholder frontend path is removed; asking for it is an error. Executor decision, flagged. (Superseded by F17: asking for it warns and uses backend.)
 
 ### 8.7 Pipe adapter
 

@@ -1,5 +1,11 @@
 # Task: Contract Integration Tests
 
+> Status note (2026-12-22, version 0.3.0): done; `tests/integration/test_contract_integration.py`
+> holds these six tests. Test 3 is named `test_undeclared_operation_is_unknown`: undeclared
+> operations are `UNKNOWN` ("not checked"), not `NOT_SUPPORTED`, by decision C3 (spec 9.3).
+> The grandparent meta-supervisor mentioned at the end was answered by hold-mode bootstraps
+> plus nesting (see `NOTES/open_questions_resolved.md`).
+
 ## File to create
 `tests/integration/test_contract_integration.py`
 
@@ -22,10 +28,11 @@ raises on verification. Assert that:
 - The operation in question shows `BEST_EFFORT` in `status()`
 - Not `GUARANTEED` and not `NOT_SUPPORTED`
 
-### 3. `test_undeclared_operation_is_not_supported`
+### 3. `test_undeclared_operation_is_unknown`
 Use a WorkerContract worker that declares only some operations. Assert that:
 - Declared + verified operations show `GUARANTEED`
-- Operations not declared show `NOT_SUPPORTED`
+- Operations not declared show `UNKNOWN` (decision C3: not checked; originally planned as
+  `NOT_SUPPORTED`)
 
 ### 4. `test_hotswap_reverifies_contracts`
 Start with WorkerContract worker A. Hotswap to WorkerContract worker B (different
